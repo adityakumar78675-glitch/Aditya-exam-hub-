@@ -343,7 +343,7 @@ export function AiPptMaker() {
       const bytes = await response.arrayBuffer();
       downloadPpt(
         new Blob([bytes], { type: PPTX_MIME }),
-        `AdityaExamHub_AI_PPT_${row.title.replace(/[^\p{L}\p{N}]+/gu, "_")}.pptx`,
+        `AdityaExamHub_AI_PPT_${row.title.replace(/[^\p{L}\p{M}\p{N}]+/gu, "_")}.pptx`,
       );
       const { error: updateError } = await supabase
         .from("ai_presentations")

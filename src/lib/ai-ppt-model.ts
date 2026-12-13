@@ -139,7 +139,7 @@ export function aiPptFilename(title: string) {
   const clean =
     title
       .normalize("NFKC")
-      .replace(/[^\p{L}\p{N}]+/gu, "_")
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, "_")
       .replace(/^_+|_+$/g, "")
       .slice(0, 90) || "Presentation";
   return `AdityaExamHub_AI_PPT_${clean}.pptx`;

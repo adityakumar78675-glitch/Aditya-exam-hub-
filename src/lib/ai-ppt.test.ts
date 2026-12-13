@@ -24,7 +24,7 @@ function generated(count: number, language: "English" | "Hindi" = "English") {
             ? "कूलॉम का नियम"
             : "Coulomb's Law"
           : `Concept ${index}`,
-      bullets: ["Definition and meaning", "F = k x q1q2/r^2", "A useful classroom example"],
+      bullets: ["Definition and meaning", "9 x 10^9 N m^2/C^2", "A useful classroom example"],
       layout: index === 0 ? "cover" : index % 3 === 0 ? "diagram" : "content",
       diagram: index % 3 === 0 ? ["Charge", "Force", "Distance"] : [],
     })),
@@ -105,6 +105,7 @@ describe("AI PPT content and layout rules", () => {
 
   it("uses a genuine descriptive .pptx filename without .zip", () => {
     expect(aiPptFilename("Coulomb's Law")).toBe("AdityaExamHub_AI_PPT_Coulomb_s_Law.pptx");
+    expect(aiPptFilename("प्रकाश संश्लेषण")).toBe("AdityaExamHub_AI_PPT_प्रकाश_संश्लेषण.pptx");
     expect(aiPptFilename("Hindi भौतिकी")).not.toContain(".zip");
   });
 });
