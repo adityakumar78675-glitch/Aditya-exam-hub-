@@ -27,7 +27,14 @@ import { getPptQuestions, listPptTests } from "@/lib/mcq-ppt.functions";
 import { extractPdfForPresentation } from "@/lib/ai-ppt-pdf";
 import { buildAiPpt, downloadAiPresentation } from "@/lib/ai-ppt";
 import { downloadPpt, PPTX_MIME } from "@/lib/mcq-ppt";
-import { questionToAiSlide, type AiPresentationDocument, type AiSlide } from "@/lib/ai-ppt-model";
+import {
+  AI_PPT_BATCH_SIZE,
+  generateAiPresentationBatches,
+  parseAiSlideCount,
+  questionToAiSlide,
+  type AiPresentationDocument,
+  type AiSlide,
+} from "@/lib/ai-ppt-model";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -91,7 +98,7 @@ export function AiPptMaker() {
   const [subject, setSubject] = useState("Physics");
   const [classLevel, setClassLevel] = useState("Class 12th");
   const [language, setLanguage] = useState<"English" | "Hindi">("English");
-  const [slideCount, setSlideCount] = useState(10);
+  const [slideCount, setSlideCount] = useState("10");
   const [difficulty, setDifficulty] = useState<"Beginner" | "Intermediate" | "Advanced">(
     "Intermediate",
   );
@@ -209,6 +216,7 @@ export function AiPptMaker() {
           downloadCount: 0,
         };
       } else {
+        const requestedSlides = parseAiSlideCount(slideCount);
         let text = sourceText.trim();
         let sourceName = mode === "text" ? "Pasted notes" : "";
         if (mode === "topic" && topic.trim().length < 2)
@@ -228,19 +236,28 @@ export function AiPptMaker() {
         if (mode === "text" && text.length < 40)
           throw new Error("Paste at least 40 characters of educational content.");
         setGenerationStage(1);
-        const result = await generate({
-          data: {
-            mode,
-            topic: topic.trim(),
-            subject: subject.trim(),
-            classLevel: classLevel.trim(),
-            language,
-            slideCount,
-            difficulty,
-            sourceText: text,
-            sourceName,
+        const result = await generateAiPresentationBatches(
+          requestedSlides,
+          (batch) => generate({
+            data: {
+              mode,
+              topic: topic.trim(),
+              subject: subject.trim(),
+              classLevel: classLevel.trim(),
+              language,
+              ...batch,
+              difficulty,
+              sourceText: text,
+              sourceName,
+            },
+          }),
+          (completed, total) => {
+            setGenerationStage(2);
+            setGenerationDetail(
+              `${completed} of ${total} slides generated${completed < total ? ` · Creating slides ${completed + 1}–${Math.min(completed + AI_PPT_BATCH_SIZE, total)}…` : "."}`,
+            );
           },
-        });
+        );
         setGenerationStage(2);
         next = {
           title: result.title,
@@ -626,14 +643,18 @@ export function AiPptMaker() {
                     <Label htmlFor="ai-count">Number of slides</Label>
                     <Input
                       id="ai-count"
-                      type="number"
-                      min={3}
-                      max={30}
+                      type="text"
+                      inputMode="numeric"
                       value={slideCount}
-                      onChange={(event) =>
-                        setSlideCount(Math.max(3, Math.min(30, Number(event.target.value) || 3)))
-                      }
+                      disabled={generating}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        if (/^\d*$/.test(value)) setSlideCount(value);
+                      }}
                     />
+                    <p className="text-xs text-muted-foreground">
+                      Enter any positive whole number. Large presentations are generated in batches.
+                    </p>
                   </div>
                   <div className="space-y-2">
                     <Label>Difficulty level</Label>

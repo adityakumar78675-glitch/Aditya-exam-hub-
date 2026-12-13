@@ -8,3 +8,8 @@
 
 # External verification
 - [ ] Microsoft PowerPoint and Google Slides are unavailable in this environment; downloaded decks were validated as complete packages and opened/rendered with LibreOffice.
+
+# Editable slide count
+- [x] Replace clamped numeric input with clearable string state and submit-time validation.
+- [x] Generate exact counts in bounded batches without arbitrary deck limits.
+- [x] Test 1/5/10/30/50/100/150 input values, clearing, Backspace/Delete and field/mode preservation in the running app; 48 focused tests passed. Real AI 1/31-slide downloads opened in LibreOffice; export fixtures verified through 250 slides.

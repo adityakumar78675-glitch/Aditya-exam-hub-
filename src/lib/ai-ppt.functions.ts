@@ -6,7 +6,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
 import { requirePptAdmin } from "./mcq-ppt-model";
 import {
-  AI_PPT_MAX_SLIDES,
+  AI_PPT_BATCH_SIZE,
   normalizeGeneratedPresentation,
   normalizeRegeneratedSlide,
 } from "./ai-ppt-model";
@@ -18,11 +18,18 @@ const generationInput = z.object({
   subject: z.string().trim().max(100).default(""),
   classLevel: z.string().trim().max(100).default(""),
   language: z.enum(["English", "Hindi"]),
-  slideCount: z.number().int().min(3).max(AI_PPT_MAX_SLIDES),
+  slideCount: z.number().int().min(1).max(AI_PPT_BATCH_SIZE),
+  totalSlides: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  startSlide: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  presentationTitle: z.string().trim().max(200).default(""),
+  previousTitles: z.array(z.string().max(240)).max(20).default([]),
   difficulty: z.enum(["Beginner", "Intermediate", "Advanced"]),
   sourceText: z.string().max(MAX_SOURCE_CHARACTERS).default(""),
   sourceName: z.string().trim().max(240).default(""),
-});
+}).refine(
+  (data) => data.startSlide <= data.totalSlides && data.slideCount <= data.totalSlides - data.startSlide + 1,
+  { message: "The requested slide batch exceeds the presentation count." },
+);
 
 const regenerationInput = z.object({
   presentationTitle: z.string().trim().min(1).max(200),
@@ -71,8 +78,10 @@ function buildGenerationPrompt(data: z.infer<typeof generationInput>) {
       : `Source name: ${data.sourceName || (data.mode === "pdf" ? "Uploaded PDF" : "Pasted notes")}\nSOURCE CONTENT:\n${data.sourceText}`;
   return `${sourceRule}
 
-Create exactly ${data.slideCount} slides in ${data.language}. Subject: ${data.subject || "General"}. Class/level: ${data.classLevel || "Not specified"}. Difficulty: ${data.difficulty}.
-Slide 1 must be a concise cover with the presentation title and at most two subtitle points. Slides 2 onward must follow a logical teaching outline.
+The complete presentation has exactly ${data.totalSlides} slides. Generate ONLY slides ${data.startSlide}–${data.startSlide + data.slideCount - 1}: exactly ${data.slideCount} slides in ${data.language}. Subject: ${data.subject || "General"}. Class/level: ${data.classLevel || "Not specified"}. Difficulty: ${data.difficulty}.
+Plan a logical teaching outline across the FULL ${data.totalSlides} slides and develop the portion belonging to this batch. ${data.startSlide === 1 ? "Slide 1 must be a concise cover with the presentation title and at most two subtitle points." : "This is a continuation: do not add another cover or restart the lesson."} Slides 2 onward must follow the teaching outline. Save final conclusions for the last batch.
+${data.presentationTitle ? `Keep this presentation title: ${JSON.stringify(data.presentationTitle)}.` : "Choose an appropriate presentation title."}
+Recent slide titles already covered (continue after these without repeating): ${JSON.stringify(data.previousTitles)}.
 Every content slide needs a clear title and 2–5 concise bullets (maximum 6 when essential). Include definitions, relevant formulas in Unicode notation, and useful examples only when supported. Avoid overcrowding and repetition.
 Use layout "split" for text beside a simple visual, "diagram" for a process/comparison with 2–5 short editable diagram labels, and "content" otherwise. Use an empty diagram array when no diagram is useful. Never use cover after slide 1.
 Do not include answer keys, speaker notes, hidden content, branding, logos, social handles, or explanations of your process.
@@ -158,7 +167,7 @@ export const generateAiPresentation = createServerFn({ method: "POST" })
           },
         },
       });
-      return normalizeGeneratedPresentation(raw, data.slideCount);
+      return normalizeGeneratedPresentation(raw, data.slideCount, data.startSlide);
     } catch (error) {
       handleAiFailure(error);
     }

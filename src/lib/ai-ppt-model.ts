@@ -4,7 +4,18 @@ import { PPT_HEIGHT, PPT_WIDTH, type PptQuestion } from "./mcq-ppt-model";
 
 export const AI_PPT_WIDTH = PPT_WIDTH;
 export const AI_PPT_HEIGHT = PPT_HEIGHT;
-export const AI_PPT_MAX_SLIDES = 30;
+// Bound each AI response, not the final presentation, to fit the output budget.
+export const AI_PPT_BATCH_SIZE = 10;
+
+export function parseAiSlideCount(value: string): number {
+  if (!value.trim()) throw new Error("Please enter the number of slides.");
+  if (!/^\d+$/.test(value)) throw new Error("Please enter a positive whole number.");
+  const count = Number(value);
+  if (count === 0) throw new Error("Please enter a number greater than zero.");
+  if (!Number.isSafeInteger(count))
+    throw new Error("This number is too large to represent accurately. Enter a smaller whole number.");
+  return count;
+}
 
 export const aiSlideLayouts = ["cover", "content", "split", "diagram", "mcq"] as const;
 export type AiSlideLayout = (typeof aiSlideLayouts)[number];
@@ -60,10 +71,10 @@ const generatedSlideSchema = z.object({
 
 const generatedSchema = z.object({
   title: z.string().trim().min(1).max(200),
-  slides: z.array(generatedSlideSchema).min(3).max(AI_PPT_MAX_SLIDES),
+  slides: z.array(generatedSlideSchema).min(1),
 });
 
-export function normalizeGeneratedPresentation(input: unknown, expectedSlides: number) {
+export function normalizeGeneratedPresentation(input: unknown, expectedSlides: number, startSlide = 1) {
   const parsed = generatedSchema.parse(input);
   if (parsed.slides.length !== expectedSlides) {
     throw new Error(
@@ -77,11 +88,47 @@ export function normalizeGeneratedPresentation(input: unknown, expectedSlides: n
         id: createSlideId(),
         title: correctScientific(slide.title),
         bullets: slide.bullets.map(correctScientific),
-        layout: index === 0 ? "cover" : slide.layout === "cover" ? "content" : slide.layout,
+        layout: index === 0 && startSlide === 1 ? "cover" : slide.layout === "cover" ? "content" : slide.layout,
         diagram: slide.diagram.map(correctScientific),
       }),
     ),
   };
+}
+
+export type AiGenerationBatch = {
+  slideCount: number;
+  totalSlides: number;
+  startSlide: number;
+  presentationTitle: string;
+  previousTitles: string[];
+};
+
+/** Separate authenticated requests keep large decks out of a single long-running invocation. */
+export async function generateAiPresentationBatches(
+  totalSlides: number,
+  generateBatch: (batch: AiGenerationBatch) => Promise<{ title: string; slides: AiSlide[] }>,
+  onProgress: (completed: number, total: number) => void,
+) {
+  parseAiSlideCount(String(totalSlides));
+  const slides: AiSlide[] = [];
+  let title = "";
+  while (slides.length < totalSlides) {
+    const slideCount = Math.min(AI_PPT_BATCH_SIZE, totalSlides - slides.length);
+    onProgress(slides.length, totalSlides);
+    const result = await generateBatch({
+      slideCount,
+      totalSlides,
+      startSlide: slides.length + 1,
+      presentationTitle: title,
+      previousTitles: slides.slice(-20).map((slide) => slide.title),
+    });
+    if (result.slides.length !== slideCount)
+      throw new Error(`AI returned ${result.slides.length} slides instead of ${slideCount}. Please generate again.`);
+    if (!title) title = result.title;
+    slides.push(...result.slides);
+    onProgress(slides.length, totalSlides);
+  }
+  return { title, slides };
 }
 
 export function normalizeRegeneratedSlide(input: unknown, allowCover = false): Omit<AiSlide, "id"> {
@@ -111,8 +158,6 @@ export function questionToAiSlide(question: PptQuestion): AiSlide {
 export function validateAiDocument(document: AiPresentationDocument) {
   if (!document.title.trim()) throw new Error("Presentation title is required.");
   if (!document.slides.length) throw new Error("Add at least one slide.");
-  if (document.slides.length > 200)
-    throw new Error("A presentation cannot contain more than 200 slides.");
   for (const [index, slide] of document.slides.entries()) {
     if (!slide.title.trim()) throw new Error(`Slide ${index + 1} needs a title or question.`);
     if (slide.layout === "mcq") {
