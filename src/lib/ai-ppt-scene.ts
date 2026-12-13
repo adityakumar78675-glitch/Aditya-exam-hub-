@@ -270,7 +270,12 @@ export function createSlideScene(
     "right",
   );
   const blocks = [
-    ...(source.blocks ?? []).filter((block) => settings.elements.includes(block.element)),
+    ...(source.blocks ?? []).filter(
+      (block) =>
+        settings.elements.includes(block.element) &&
+        block.element !== "Slide Title" &&
+        block.element !== "Subtitle",
+    ),
     ...source.bullets.map((text) => ({ element: "Key Points" as const, text })),
   ].filter(
     (block) =>
@@ -434,20 +439,12 @@ export function createSlideScene(
     });
   } else if (layout === "comparison" || layout === "infographic" || layout === "summary") {
     const columns = layout === "summary" ? 1 : 2;
-    const rows = Math.ceil(blocks.length / columns);
-    const h = (height - 0.2 * Math.max(0, rows - 1)) / Math.max(1, rows);
-    blocks.forEach((block, i) =>
-      boxText(
-        block,
-        {
-          x: 0.8 + (i % columns) * 6.0,
-          y: y + Math.floor(i / columns) * (h + 0.2),
-          w: columns === 1 ? 11.7 : 5.7,
-          h,
-        },
+    for (let col = 0; col < columns; col++)
+      list(
+        blocks.filter((_, index) => index % columns === col),
+        { x: 0.8 + col * 6, y, w: columns === 1 ? 11.7 : 5.7, h: height },
         true,
-      ),
-    );
+      );
   } else if (layout === "formula") {
     const formulas = blocks.filter((b) =>
       ["Formulas", "Mathematical Equations"].includes(b.element),
