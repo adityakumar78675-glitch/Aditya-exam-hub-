@@ -1,5 +1,4 @@
 import { correctScientific } from "./sci-symbols";
-import type { QuestionLayout } from "./mcq-ppt-model";
 import {
   AI_PPT_HEIGHT,
   AI_PPT_WIDTH,
@@ -7,7 +6,11 @@ import {
   type AiSlide,
   type AiTextMeasurement,
 } from "./ai-ppt-model";
-import { defaultCustomization, type SlideCustomization } from "./ai-ppt-customization";
+import {
+  customizationSchema,
+  defaultCustomization,
+  type SlideCustomization,
+} from "./ai-ppt-customization";
 
 type Box = { x: number; y: number; w: number; h: number };
 export type SceneText = Box & {
@@ -41,57 +44,6 @@ function mix(a: string, b: string, amount: number) {
     )
     .join("");
 }
-function customizedMcqLayout(
-  source: AiSlide,
-  settings: SlideCustomization,
-  measure: AiTextMeasurement,
-): QuestionLayout {
-  const options = source.options ?? [];
-  if (options.length !== 4 || options.some((option) => !option.trim()))
-    throw new Error("Every MCQ needs exactly four non-empty options.");
-  for (let reduction = 0; reduction <= 30; reduction++) {
-    const questionSize = Math.max(18, settings.questionSize - reduction);
-    const bodySize = Math.max(14, settings.bodySize - reduction);
-    const questionLines = wrapAiText(source.title, 11.8 * 72, questionSize, true, measure);
-    const optionLines = options.map((option) =>
-      wrapAiText(option, 10.65 * 72, bodySize, false, measure),
-    );
-    const questionH = (questionLines.length * questionSize * 1.2) / 72 + 0.2;
-    const heights = optionLines.map((lines) =>
-      Math.max(0.67, (lines.length * bodySize * 1.2) / 72 + 0.23),
-    );
-    if (1.04 + questionH + 0.24 + heights.reduce((a, b) => a + b, 0) + 0.39 > 6.7) continue;
-    let y = 1.04 + questionH + 0.24;
-    return {
-      question: {
-        text: source.title,
-        lines: questionLines,
-        x: 0.78,
-        y: 1.04,
-        w: 11.8,
-        h: questionH,
-        size: questionSize,
-        bold: true,
-      },
-      options: options.map((text, index) => {
-        const h = heights[index] ?? 0.67;
-        const block = {
-          text,
-          lines: optionLines[index] ?? [],
-          x: 1.8,
-          y,
-          w: 10.65,
-          h,
-          size: bodySize,
-          bold: false,
-        };
-        y += h + 0.13;
-        return block;
-      }),
-    };
-  }
-  throw new Error("This MCQ is too long to fit legibly. Shorten the question or options.");
-}
 /** One inch-based scene is consumed by both the browser preview and native editable PPTX shapes. */
 export function createSlideScene(
   source: AiSlide,
@@ -99,13 +51,15 @@ export function createSlideScene(
   measure: AiTextMeasurement,
   supplied?: SlideCustomization,
 ): SlideScene {
-  const settings = source.customization ?? supplied ?? defaultCustomization();
+  const settings = customizationSchema.parse(
+    source.customization ?? supplied ?? defaultCustomization(),
+  );
   const navy = settings.navy.slice(1),
     blue = settings.blue.slice(1),
     red = settings.red.slice(1);
   const dark = settings.background === "Dark Navy";
   const ink = dark ? "FFFFFF" : navy;
-  const bodyInk = dark ? "FFFFFF" : "24344D";
+  const bodyInk = dark ? "FFFFFF" : settings.textColor.slice(1);
   const paper = dark ? mix(navy, "FFFFFF", 0.12) : "FFFFFF";
   const mist = dark ? mix(navy, "FFFFFF", 0.18) : "F5F7FA";
   const scene: SlideScene = {
@@ -126,17 +80,23 @@ export function createSlideScene(
     bold = settings.weight === "bold",
     color = bodyInk,
     align = settings.alignment,
+    chosenFont = settings.fontFamily,
   ) => {
     const corrected = correctScientific(raw).trim();
     if (!corrected) return;
-    const font = /[\u0900-\u097f]/.test(corrected) ? "Noto Sans Devanagari" : settings.fontFamily;
+    const font =
+      /[\u0900-\u097f]/.test(corrected) &&
+      !["Mukta", "Hind", "Noto Sans Devanagari"].includes(chosenFont)
+        ? "Noto Sans Devanagari"
+        : chosenFont;
     let size = wanted;
     let lines: string[] = [];
-    for (; size >= 12; size--) {
-      lines = wrapAiText(corrected, box.w * 72, size, bold, measure);
+    const minimum = Math.min(12, wanted);
+    for (; size >= minimum; size--) {
+      lines = wrapAiText(corrected, box.w * 72, size, bold, (t, n, b) => measure(t, n, b, font));
       if ((lines.length * size * 1.2) / 72 <= box.h - 0.03) break;
     }
-    if (size < 12)
+    if (size < minimum)
       throw new Error(
         `“${corrected.slice(0, 50)}” is too long to fit. Shorten it or split this slide.`,
       );
@@ -169,13 +129,14 @@ export function createSlideScene(
       );
   }
   if (settings.decorations) {
-    if (settings.background.includes("Waves")) {
+    if (settings.background.includes("Waves") && settings.curvedLines) {
       shape("ellipse", { x: 10.5, y: 6.8, w: 2.8, h: 0.65 }, blue);
       shape("ellipse", { x: 11.4, y: 6.94, w: 1.85, h: 0.48 }, red);
       shape("ellipse", { x: 0.05, y: 0.02, w: 1.9, h: 0.23 }, blue);
     } else if (
-      settings.background === "Modern Geometric" ||
-      settings.background === "Educational Infographic"
+      settings.cornerShapes &&
+      (settings.background === "Modern Geometric" ||
+        settings.background === "Educational Infographic")
     ) {
       [0, 1, 2].forEach((i) =>
         shape(
@@ -192,46 +153,210 @@ export function createSlideScene(
       );
     }
   }
-  const layout = source.layout === "content" ? "educational" : source.layout;
-  if (layout === "mcq") {
-    const q = customizedMcqLayout(source, settings, measure);
+  if (
+    settings.decorations &&
+    ["Modern Diagonal Patterns", "Abstract Educational"].includes(settings.background)
+  ) {
+    for (let i = 0; i < 7; i++) {
+      if (settings.background === "Modern Diagonal Patterns")
+        shape("line", { x: 9.8 + i * 0.42, y: 0.1, w: 0.8, h: 0.65 }, mix(blue, "FFFFFF", 0.7));
+      else
+        shape(
+          "ellipse",
+          { x: 10.2 + (i % 3) * 0.85, y: 0.1 + Math.floor(i / 3) * 0.2, w: 0.5, h: 0.18 },
+          mix(i % 2 ? red : blue, "FFFFFF", 0.65),
+        );
+    }
+  }
+  if (settings.template === "Notebook Study Style" && settings.decorations) {
+    for (let y = 0.6; y < 7; y += 0.34) shape("line", { x: 0.32, y, w: 12.65, h: 0 }, "DBEAFE");
+    shape("line", { x: 0.55, y: 0.3, w: 0, h: 6.8 }, red);
+  }
+  if (settings.backgroundImage) {
+    scene.items.push({
+      kind: "image",
+      data: settings.backgroundImage,
+      x: 0,
+      y: 0,
+      w: AI_PPT_WIDTH,
+      h: AI_PPT_HEIGHT,
+    });
+    // A consistent opaque reading surface keeps uploaded backgrounds from reducing contrast.
+    shape(
+      "roundRect",
+      { x: 0.55, y: 0.32, w: 12.25, h: 6.45 },
+      dark ? navy : "FFFFFF",
+      dark ? navy : "FFFFFF",
+      0,
+    );
+  }
+  if (settings.addedShape !== "none")
+    shape(settings.addedShape, { x: 11.8, y: 0.18, w: 0.6, h: 0.22 }, red);
+  if (settings.dividers) shape("line", { x: 0.78, y: 6.78, w: 11.8, h: 0 }, dark ? blue : "D7DFEB");
+  if (settings.footerVisible && settings.footer)
+    text(settings.footer, { x: 0.8, y: 6.88, w: 5.7, h: 0.36 }, 11, false, ink);
+  if (settings.watermarkVisible)
     text(
-      `Q.${source.questionNumber ?? slideNumber}`,
-      { x: 0.78, y: 0.42, w: 3.2, h: 0.58 },
-      settings.headingSize,
+      settings.watermarkText,
+      { x: settings.footer ? 5.8 : 0.8, y: 6.88, w: 4.8, h: 0.36 },
+      11,
+      false,
+      ink,
+      settings.footer ? "right" : "left",
+    );
+  if (settings.slideNumberVisible)
+    text(
+      String(slideNumber).padStart(2, "0"),
+      { x: 12, y: 6.88, w: 0.55, h: 0.36 },
+      11,
       true,
       ink,
+      "right",
     );
+  const contextLabel = [settings.subjectLabel, settings.chapterName, settings.sectionTitle]
+    .filter(Boolean)
+    .join(" · ");
+  if (contextLabel)
+    text(contextLabel, { x: 3.5, y: 0.35, w: 8.7, h: 0.35 }, 12, true, ink, "right");
+  const layout = source.layout === "content" ? "educational" : source.layout;
+  const heading = (box: Box, title: string, size: number) => {
+    const filled = settings.headingStyle === "banner" || settings.headingStyle === "pill";
+    if (filled) shape(settings.headingStyle === "pill" ? "roundRect" : "rect", box, navy);
+    if (settings.headingStyle === "underline")
+      shape("line", { x: box.x, y: box.y + box.h + 0.04, w: box.w, h: 0 }, red);
+    text(
+      title,
+      {
+        x: box.x + (filled ? 0.15 : 0),
+        y: box.y + 0.06,
+        w: box.w - (filled ? 0.3 : 0),
+        h: box.h - 0.12,
+      },
+      size,
+      settings.headingWeight === "bold",
+      filled ? "FFFFFF" : ink,
+      settings.alignment,
+      settings.headingFont,
+    );
+  };
+  if (layout === "mcq") {
+    const options = source.options ?? [];
+    if (options.length !== 4 || options.some((option) => !option.trim()))
+      throw new Error("Every MCQ needs exactly four non-empty options.");
+    const kind = settings.mcqLayout;
+    const split = kind === "C",
+      grid = kind === "D";
+    const questionW = split ? 5.2 : 11.5;
+    const optionW = split || grid ? 5.65 : 11.5;
+    let qs = settings.questionSize,
+      os = settings.optionSize,
+      qh = 0,
+      heights: number[] = [];
+    for (let reduction = 0; reduction <= 34; reduction++) {
+      qs = Math.max(18, settings.questionSize - reduction);
+      os = Math.max(14, settings.optionSize - reduction);
+      qh =
+        (wrapAiText(
+          source.title,
+          (questionW - 0.3) * 72,
+          qs,
+          settings.questionWeight === "bold",
+          (t, n, b) => measure(t, n, b, settings.questionFont),
+        ).length *
+          qs *
+          1.35) /
+          72 +
+        0.5;
+      heights = options.map((option) =>
+        Math.max(
+          0.62,
+          (wrapAiText(
+            option,
+            (optionW - 1.05) * 72,
+            os,
+            settings.optionWeight === "bold",
+            (t, n, b) => measure(t, n, b, settings.optionFont),
+          ).length *
+            os *
+            1.35) /
+            72 +
+            0.4,
+        ),
+      );
+      const available = split ? 5.25 : 5.25 - qh - 0.23;
+      const required = grid
+        ? Math.max(heights[0] ?? 0, heights[1] ?? 0) +
+          Math.max(heights[2] ?? 0, heights[3] ?? 0) +
+          0.16
+        : heights.reduce((a, b) => a + b, 0) + 0.36;
+      if (required <= available && qh <= (split ? 5.25 : 4)) break;
+      if (reduction === 34)
+        throw new Error("This MCQ is too long to fit legibly. Shorten the question or options.");
+    }
+    if (settings.numberBadge)
+      heading(
+        { x: 0.78, y: 0.42, w: grid ? 2.5 : 2, h: 0.62 },
+        `Q.${source.questionNumber ?? slideNumber}`,
+        settings.headingSize,
+      );
+    const questionPanel = kind === "B" || split || settings.template === "Classic Aditya Exam Edge";
+    const questionBox = { x: 0.78, y: 1.18, w: questionW, h: split ? Math.max(qh, 4.8) : qh };
+    if (questionPanel) shape("roundRect", questionBox, dark ? paper : navy);
     text(
       source.title,
-      { x: q.question.x, y: q.question.y + 0.07, w: q.question.w, h: q.question.h - 0.08 },
-      q.question.size,
-      true,
-      ink,
+      {
+        x: questionBox.x + 0.15,
+        y: questionBox.y + 0.12,
+        w: questionBox.w - 0.3,
+        h: questionBox.h - 0.23,
+      },
+      qs,
+      settings.questionWeight === "bold",
+      questionPanel ? "FFFFFF" : ink,
+      settings.alignment,
+      settings.questionFont,
     );
-    q.options.forEach((option, index) => {
-      shape("roundRect", { x: 0.78, y: option.y, w: 11.8, h: option.h }, paper, blue);
-      shape("roundRect", { x: 0.78, y: option.y, w: 0.8, h: option.h }, blue);
+    let y = split ? 1.18 : 1.18 + qh + 0.23;
+    options.forEach((raw, index) => {
+      const h = grid
+        ? Math.max(heights[index - (index % 2)] ?? 0.62, heights[index - (index % 2) + 1] ?? 0.62)
+        : (heights[index] ?? 0.62);
+      const x = split ? 6.65 : grid ? 0.78 + (index % 2) * 5.95 : 0.78;
+      const filled = settings.optionDesign === "filled";
+      const line = settings.optionDesign === "line";
+      if (!line) {
+        if (settings.optionDesign === "cards")
+          shape("roundRect", { x: x + 0.035, y: y + 0.04, w: optionW, h }, dark ? navy : "E2E8F0");
+        shape(
+          settings.optionDesign === "outline" ? "rect" : "roundRect",
+          { x, y, w: optionW, h },
+          filled ? (dark ? paper : blue) : paper,
+          blue,
+        );
+        shape("roundRect", { x: x + 0.1, y: y + 0.1, w: 0.58, h: h - 0.2 }, dark ? blue : navy);
+      } else if (settings.dividers)
+        shape("line", { x, y: y + h, w: optionW, h: 0 }, dark ? blue : "C7D7EE");
       text(
-        String.fromCharCode(65 + index),
-        { x: 0.99, y: option.y + 0.13, w: 0.35, h: option.h - 0.16 },
-        24,
+        `${String.fromCharCode(65 + index)}${line ? "." : ""}`,
+        { x: x + 0.18, y: y + 0.12, w: 0.42, h: h - 0.22 },
+        Math.min(os, 24),
         true,
-        "FFFFFF",
+        line ? ink : dark ? navy : "FFFFFF",
         "center",
+        settings.optionFont,
       );
       text(
-        (source.options?.[index] ?? "").replace(
-          new RegExp(`^\\s*${String.fromCharCode(65 + index)}[.)]\\s+`),
-          "",
-        ),
-        { x: option.x, y: option.y + 0.07, w: option.w, h: option.h - 0.08 },
-        option.size,
-        false,
-        bodyInk,
+        raw.replace(new RegExp(`^\\s*${String.fromCharCode(65 + index)}[.)]\\s+`), ""),
+        { x: x + 0.84, y: y + 0.12, w: optionW - 1, h: h - 0.22 },
+        os,
+        settings.optionWeight === "bold",
+        filled ? "FFFFFF" : bodyInk,
+        settings.alignment,
+        settings.optionFont,
       );
+      if (!grid || index % 2 === 1) y += h + 0.12;
     });
-    return scene; // Never render other fields, images, notes or answers on MCQs.
+    return scene; // Only the original question and four options, plus explicit design elements.
   }
   const showTitle =
     (!source.customization && !supplied) || settings.elements.includes("Slide Title");
@@ -240,12 +365,10 @@ export function createSlideScene(
       ? { x: 0.85, y: 1.45, w: 11.55, h: 1.8 }
       : { x: 0.78, y: 0.5, w: 11.7, h: 1.08 };
   if (showTitle)
-    text(
-      source.title,
+    heading(
       titleBox,
+      source.title,
       layout === "cover" ? Math.max(40, settings.headingSize) : settings.headingSize,
-      true,
-      ink,
     );
   const label = source.slideType ?? "";
   if (label)
@@ -264,14 +387,6 @@ export function createSlideScene(
       false,
       bodyInk,
     );
-  text(
-    String(slideNumber).padStart(2, "0"),
-    { x: 12.0, y: 6.91, w: 0.55, h: 0.32 },
-    12,
-    true,
-    dark ? "FFFFFF" : blue,
-    "right",
-  );
   const blocks = [
     ...(source.blocks ?? []).filter(
       (block) => settings.elements.includes(block.element) && block.element !== "Slide Title",
@@ -301,7 +416,8 @@ export function createSlideScene(
         : 2.05;
   const height = 6.58 - y;
   const boxText = (block: (typeof blocks)[number], box: Box, card = false) => {
-    if (card) shape("roundRect", box, mist, dark ? mist : mix(blue, "FFFFFF", 0.8));
+    if (card && settings.highlightedContainers)
+      shape("roundRect", box, mist, dark ? mist : mix(blue, "FFFFFF", 0.8));
     const pad = card ? 0.12 : 0.02;
     const isFormula = block.element === "Formulas" || block.element === "Mathematical Equations";
     const showLabel =

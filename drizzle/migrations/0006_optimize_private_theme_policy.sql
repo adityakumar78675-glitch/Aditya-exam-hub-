@@ -1,0 +1,1 @@
+ALTER POLICY "Admin own themes" ON public.ai_ppt_themes USING (user_id = (select auth.uid()) AND (select public.has_role((select auth.uid()), 'admin'))) WITH CHECK (user_id = (select auth.uid()) AND (select public.has_role((select auth.uid()), 'admin')));

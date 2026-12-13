@@ -300,7 +300,12 @@ export function aiPptFilename(title: string) {
   return `AdityaExamHub_AI_PPT_${clean}.pptx`;
 }
 
-export type AiTextMeasurement = (text: string, size: number, bold: boolean) => number;
+export type AiTextMeasurement = (
+  text: string,
+  size: number,
+  bold: boolean,
+  font?: string,
+) => number;
 
 export function wrapAiText(
   text: string,

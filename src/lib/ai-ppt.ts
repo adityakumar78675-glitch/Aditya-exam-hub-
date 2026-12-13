@@ -15,8 +15,15 @@ import {
 
 export type PreparedAiSlide = { metrics: AiSlideMetrics; mcq?: QuestionLayout };
 
-export async function createAiMeasure(fontFamily = "Noto Sans"): Promise<AiTextMeasurement> {
+export async function createAiMeasure(
+  fontFamily = "Noto Sans",
+  extraFonts: string[] = [],
+): Promise<AiTextMeasurement> {
   await Promise.all([
+    ...extraFonts.flatMap((font) => [
+      document.fonts.load(`24px "${font}"`),
+      document.fonts.load(`bold 34px "${font}"`),
+    ]),
     document.fonts.load(`24px "${fontFamily}"`),
     document.fonts.load(`bold 34px "${fontFamily}"`),
     document.fonts.load('bold 34px "Noto Sans"'),
@@ -25,8 +32,8 @@ export async function createAiMeasure(fontFamily = "Noto Sans"): Promise<AiTextM
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (!context) throw new Error("This browser cannot measure presentation text.");
-  return (text, size, bold) => {
-    context.font = `${bold ? "bold " : ""}${(size * 96) / 72}px "${/[\u0900-\u097f]/.test(text) ? "Noto Sans Devanagari" : fontFamily}", sans-serif`;
+  return (text, size, bold, chosenFont = fontFamily) => {
+    context.font = `${bold ? "bold " : ""}${(size * 96) / 72}px "${/[\u0900-\u097f]/.test(text) && !["Mukta", "Hind", "Noto Sans Devanagari"].includes(chosenFont) ? "Noto Sans Devanagari" : chosenFont}", sans-serif`;
     return ((context.measureText(text).width * 72) / 96) * 1.04;
   };
 }
@@ -59,10 +66,14 @@ export async function buildAiPpt(document: AiPresentationDocument) {
   validateAiDocument(document);
   const { createSlideScene } = await import("./ai-ppt-scene");
   const measures = new Map<string, AiTextMeasurement>();
+  const extraFonts = document.slides.flatMap((slide) => {
+    const s = slide.customization ?? document.customization;
+    return s ? [s.headingFont, s.questionFont, s.optionFont] : [];
+  });
   for (const slide of document.slides) {
     const font =
       slide.customization?.fontFamily ?? document.customization?.fontFamily ?? "Noto Sans";
-    if (!measures.has(font)) measures.set(font, await createAiMeasure(font));
+    if (!measures.has(font)) measures.set(font, await createAiMeasure(font, extraFonts));
   }
   const scenes = document.slides.map((slide, index) => {
     const font =

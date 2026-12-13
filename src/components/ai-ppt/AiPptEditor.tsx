@@ -31,6 +31,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { SettingSelect, TypographySettings } from "./AiPptSettings";
 import {
+  customizationSchema,
   defaultCustomization,
   slideTypes,
   typeLayouts,
@@ -41,6 +42,8 @@ import {
   type SlideCustomization,
   type SlideType,
 } from "@/lib/ai-ppt-customization";
+import { AiPptThemeStudio } from "./AiPptThemeStudio";
+import { applyPresentationDesign } from "@/lib/ai-ppt-templates";
 import { AiPptSlidePreview } from "./AiPptSlidePreview";
 import {
   emptyAiSlide,
@@ -70,6 +73,7 @@ export function AiPptEditor({
   downloading,
 }: Props) {
   const [selectedId, setSelectedId] = useState(value.slides[0]?.id ?? "");
+  const [designSelection, setDesignSelection] = useState<string[]>([]);
   const [previewOnly, setPreviewOnly] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [zoom, setZoom] = useState("100%");
@@ -90,7 +94,9 @@ export function AiPptEditor({
   }, [value.slides, selectedId]);
 
   if (!selected) return null;
-  const settings = selected.customization ?? value.customization ?? defaultCustomization();
+  const settings = customizationSchema.parse(
+    selected.customization ?? value.customization ?? defaultCustomization(),
+  );
   const updateSettings = (customization: SlideCustomization) => updateSelected({ customization });
   const busy = saving || downloading || regenerating;
 
@@ -269,6 +275,35 @@ export function AiPptEditor({
         </div>
       </div>
 
+      <details className="rounded-2xl border border-border bg-card p-4">
+        <summary className="cursor-pointer font-semibold">
+          Presentation Templates & Global Design
+        </summary>
+        <div className="mt-4">
+          <AiPptThemeStudio
+            value={settings}
+            onChange={updateSettings}
+            onApply={(scope) => {
+              const ids =
+                scope === "all" ? undefined : scope === "current" ? [selected.id] : designSelection;
+              if (scope === "selected" && !designSelection.length) {
+                toast.error("Select slides using the thumbnail checkboxes.");
+                return;
+              }
+              onChange(applyPresentationDesign(value, settings, ids));
+              toast.success(
+                scope === "all"
+                  ? "Design applied to all slides"
+                  : "Design applied to selected slides",
+              );
+            }}
+            onCopyCurrent={() => {
+              onChange(applyPresentationDesign(value, settings));
+              toast.success("Current slide design applied to all slides");
+            }}
+          />
+        </div>
+      </details>
       <div className="grid gap-5 xl:grid-cols-[220px_minmax(0,1fr)_360px] lg:grid-cols-[180px_minmax(0,1fr)]">
         <aside className="order-2 lg:order-1 rounded-2xl border border-border bg-card p-3 lg:max-h-[720px] lg:overflow-y-auto">
           <div className="flex items-center justify-between mb-3">
@@ -279,18 +314,33 @@ export function AiPptEditor({
           </div>
           <div className="grid grid-cols-2 gap-2 lg:grid-cols-1">
             {value.slides.map((slide, index) => (
-              <button
-                key={slide.id}
-                type="button"
-                onClick={() => setSelectedId(slide.id)}
-                className={`rounded-lg border p-2 text-left transition-colors ${slide.id === selected.id ? "border-primary bg-primary/5" : "border-border hover:bg-muted"}`}
-              >
-                <AiPptSlidePreview slide={slide} document={value} slideNumber={index + 1} />
-                <span className="text-[10px] font-bold text-primary">
-                  {slide.layout === "mcq" ? `Q.${slide.questionNumber}` : `SLIDE ${index + 1}`}
-                </span>
-                <span className="mt-1 line-clamp-2 text-xs font-medium">{slide.title}</span>
-              </button>
+              <div key={slide.id} className="space-y-1">
+                <label className="flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select slide ${index + 1} for design`}
+                    checked={designSelection.includes(slide.id)}
+                    onChange={(e) =>
+                      setDesignSelection((ids) =>
+                        e.target.checked ? [...ids, slide.id] : ids.filter((id) => id !== slide.id),
+                      )
+                    }
+                  />
+                  Select for design
+                </label>
+                <button
+                  key={slide.id}
+                  type="button"
+                  onClick={() => setSelectedId(slide.id)}
+                  className={`rounded-lg border p-2 text-left transition-colors ${slide.id === selected.id ? "border-primary bg-primary/5" : "border-border hover:bg-muted"}`}
+                >
+                  <AiPptSlidePreview slide={slide} document={value} slideNumber={index + 1} />
+                  <span className="text-[10px] font-bold text-primary">
+                    {slide.layout === "mcq" ? `Q.${slide.questionNumber}` : `SLIDE ${index + 1}`}
+                  </span>
+                  <span className="mt-1 line-clamp-2 text-xs font-medium">{slide.title}</span>
+                </button>
+              </div>
             ))}
           </div>
         </aside>

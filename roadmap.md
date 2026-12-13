@@ -19,3 +19,8 @@
 - [x] Connect settings to subject-aware AI generation, MCQ mode and slide regeneration.
 - [x] Share fitted slide scenes between preview and editable PPTX export; extend individual slide editing.
 - [x] Verify all types/layouts and backgrounds, six real subject downloads, editing, persistence, MCQ safety and real downloads. 112 focused tests passed; a 23-slide fixture including Hindi, six subject decks and an AI-illustrated regenerated slide opened in LibreOffice. Student access was denied in the running app. Verification-created decks and storage files were removed.
+
+# Template gallery and global design
+- [x] Add twelve distinct templates, Classic default, five MCQ layouts and shared editable scene rendering.
+- [x] Add gallery, theme settings, scoped application, background upload and reusable private defaults.
+- [x] Verify template exports, Hindi/English fitting, editor application and saved defaults. 142 focused tests passed; all twelve templates downloaded in a genuine 16:9 deck and rendered in LibreOffice. Live current/selected/all application, current-design copying, independent fonts, background upload, private save/reusable default and editor download passed; verification rows/files were removed.

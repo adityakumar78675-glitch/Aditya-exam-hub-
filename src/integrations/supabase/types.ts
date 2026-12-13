@@ -75,6 +75,25 @@ export type Database = {
           },
         ]
       }
+      ai_ppt_themes: {
+        Row: {
+          settings: NonNullable<Json>
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          settings: NonNullable<Json>
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          settings?: NonNullable<Json>
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       ai_presentations: {
         Row: {
           class_level: string | null

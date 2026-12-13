@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -48,8 +48,13 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
+import { AiPptThemeStudio, usePptDefaultTheme } from "./AiPptThemeStudio";
 import { AiPptSettings } from "./AiPptSettings";
-import { defaultCustomization, validateCustomization } from "@/lib/ai-ppt-customization";
+import {
+  customizationSchema,
+  defaultCustomization,
+  validateCustomization,
+} from "@/lib/ai-ppt-customization";
 import { emptyAiSlide } from "@/lib/ai-ppt-model";
 import { AiPptEditor } from "./AiPptEditor";
 
@@ -77,9 +82,11 @@ function rowToDocument(row: PresentationRow): AiPresentationDocument {
     classLevel: row.class_level ?? "",
     language:
       row.language === "Hindi" ? "Hindi" : row.language === "Hinglish" ? "Hinglish" : "English",
-    customization: Array.isArray(row.slides)
-      ? (row.slides as unknown as AiSlide[])[0]?.customization
-      : undefined,
+    customization: customizationSchema.parse(
+      Array.isArray(row.slides)
+        ? ((row.slides as unknown as AiSlide[])[0]?.customization ?? {})
+        : {},
+    ),
     sourceMode: (["topic", "pdf", "text", "test"].includes(row.source_mode)
       ? row.source_mode
       : "topic") as AiPresentationDocument["sourceMode"],
@@ -97,6 +104,15 @@ export function AiPptMaker() {
   const generate = useServerFn(generateAiPresentation);
   const generateImage = useServerFn(generateAiSlideImage);
   const [customization, setCustomization] = useState(defaultCustomization);
+  const defaultTheme = usePptDefaultTheme();
+  const [themeTouched, setThemeTouched] = useState(false);
+  useEffect(() => {
+    if (defaultTheme.data && !themeTouched) setCustomization(defaultTheme.data);
+  }, [defaultTheme.data, themeTouched]);
+  const changeCustomization = (value: ReturnType<typeof defaultCustomization>) => {
+    setThemeTouched(true);
+    setCustomization(value);
+  };
   const listTests = useServerFn(listPptTests);
   const getQuestions = useServerFn(getPptQuestions);
   const [view, setView] = useState<View>("dashboard");
@@ -756,9 +772,10 @@ export function AiPptMaker() {
               )}
             </div>
           </Tabs>
+          <AiPptThemeStudio value={customization} onChange={changeCustomization} />
           <AiPptSettings
             value={customization}
-            onChange={setCustomization}
+            onChange={changeCustomization}
             testMode={mode === "test"}
           />
           {(generating || generationStage > 0) && (

@@ -7,4 +7,7 @@
 - AI PPT count stays a controlled digit string until Generate validates it; sequential admin-authenticated batches bound each AI response, not deck length, and preserve continuation context and slide order.
 - Slide customization is validated centrally and persisted with each slide in the existing JSON payload; this keeps legacy decks compatible without new ownership rules.
 - Preview and PPTX consume the same fitted inch-based scene; editable text, cells, diagram nodes and decorations must never use separate layout calculations.
-- MCQ scenes are an allowlist of question/number/four options only; ignore all other fields and never regenerate imported test questions through AI.
+- MCQ scenes allow question/number/four options plus explicit design settings only; ignore other content fields and never regenerate imported test questions through AI.
+- Presentation template presets and scoped design copying live in ai-ppt-templates.ts; copy visual keys only so applying a theme cannot alter content constraints or question data.
+- Private admin default themes use ai_ppt_themes with owner/admin RLS; per-slide visual settings remain in existing presentation JSON for backwards compatibility.
+- Template gallery, editor preview and export share createSlideScene; measure independent heading/question/option fonts and keep MCQ clearance conservative for native PowerPoint text.

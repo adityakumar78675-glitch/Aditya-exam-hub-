@@ -22,7 +22,11 @@ export function AiPptSlidePreview({
   useEffect(() => {
     let active = true;
     setError("");
-    createAiMeasure(slide.customization?.fontFamily ?? document.customization?.fontFamily)
+    const settings = slide.customization ?? document.customization;
+    createAiMeasure(
+      settings?.fontFamily,
+      settings ? [settings.headingFont, settings.questionFont, settings.optionFont] : [],
+    )
       .then((measure) => createSlideScene(slide, slideNumber, measure, document.customization))
       .then((result) => {
         if (active) setScene(result);
