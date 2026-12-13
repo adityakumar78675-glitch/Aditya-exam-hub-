@@ -221,7 +221,10 @@ export function createSlideScene(
         "center",
       );
       text(
-        source.options?.[index] ?? "",
+        (source.options?.[index] ?? "").replace(
+          new RegExp(`^\\s*${String.fromCharCode(65 + index)}[.)]\\s+`),
+          "",
+        ),
         { x: option.x, y: option.y + 0.07, w: option.w, h: option.h - 0.08 },
         option.size,
         false,
@@ -271,10 +274,7 @@ export function createSlideScene(
   );
   const blocks = [
     ...(source.blocks ?? []).filter(
-      (block) =>
-        settings.elements.includes(block.element) &&
-        block.element !== "Slide Title" &&
-        block.element !== "Subtitle",
+      (block) => settings.elements.includes(block.element) && block.element !== "Slide Title",
     ),
     ...source.bullets.map((text) => ({ element: "Key Points" as const, text })),
   ].filter(
@@ -464,13 +464,19 @@ export function createSlideScene(
         h: height - formulaH - (formulas.length ? 0.2 : 0),
       });
   } else if (layout === "diagram") {
-    const captionH = blocks.length
-      ? Math.min(height * 0.6, Math.max(height * 0.3, blocks.length * 0.7))
-      : 0;
-    const visualH = blocks.length ? height - captionH - 0.2 : height;
-    if (source.imageData) image({ x: 3.1, y, w: 7.1, h: visualH });
-    else diagram({ x: 3.1, y, w: 7.1, h: visualH });
-    if (blocks.length) list(blocks, { x: 0.8, y: y + visualH + 0.2, w: 11.7, h: captionH });
+    if (blocks.length >= 3) {
+      list(blocks, { x: 0.8, y, w: 6.3, h: height });
+      if (source.imageData) image({ x: 7.4, y, w: 5.1, h: height });
+      else diagram({ x: 7.4, y, w: 5.1, h: height });
+    } else {
+      const captionH = blocks.length
+        ? Math.min(height * 0.6, Math.max(height * 0.3, blocks.length * 0.7))
+        : 0;
+      const visualH = blocks.length ? height - captionH - 0.2 : height;
+      if (source.imageData) image({ x: 3.1, y, w: 7.1, h: visualH });
+      else diagram({ x: 3.1, y, w: 7.1, h: visualH });
+      if (blocks.length) list(blocks, { x: 0.8, y: y + visualH + 0.2, w: 11.7, h: captionH });
+    }
   } else if (layout === "split" || source.imageData) {
     list(blocks, { x: 0.8, y, w: 5.6, h: height });
     if (source.imageData) image({ x: 7.0, y, w: 5.5, h: height });

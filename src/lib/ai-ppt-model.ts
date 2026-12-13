@@ -157,7 +157,7 @@ export function normalizeGeneratedPresentation(
           : (slide.blocks ?? [])
         )
           .filter((block) => !settings || settings.elements.includes(block.element))
-          .filter((block) => block.element !== "Slide Title" && block.element !== "Subtitle")
+          .filter((block) => block.element !== "Slide Title")
           .filter(
             (block) =>
               !settings ||

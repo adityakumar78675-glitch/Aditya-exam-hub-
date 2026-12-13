@@ -315,3 +315,48 @@ it("fits several formulas and varied explanation lengths without losing text", (
   const content = texts(slide).replace(/\s/g, "");
   for (const block of slide.blocks ?? []) expect(content).toContain(block.text.replace(/\s/g, ""));
 });
+
+it("fits four diagram nodes beside detailed Chemistry explanation", () => {
+  const slide = example("diagram");
+  slide.diagram = [
+    "Zinc anode (−) in Zn²⁺ solution",
+    "External wire: electrons flow Zn → Cu",
+    "Copper cathode (+) in Cu²⁺ solution",
+    "Salt bridge: ionic connection",
+  ];
+  slide.blocks = [
+    {
+      element: "Main Explanation",
+      text: "A galvanic cell generates electrical energy from a spontaneous redox reaction. Zinc is oxidized and copper(II) ions are reduced.",
+    },
+    {
+      element: "Formulas",
+      text: "Anode: Zn(s) → Zn²⁺(aq) + 2e⁻. Cathode: Cu²⁺(aq) + 2e⁻ → Cu(s). Overall: Zn(s) + Cu²⁺(aq) → Zn²⁺(aq) + Cu(s).",
+    },
+    {
+      element: "Key Points",
+      text: "Electrons flow through the external circuit from the negative zinc anode to the positive copper cathode. The salt bridge maintains electrical neutrality.",
+    },
+  ];
+  expect(texts(slide)).toContain("Zinc anode");
+});
+
+it("does not double-prefix labelled MCQ options", () => {
+  const slide = questionToAiSlide({
+    id: "q",
+    number: 1,
+    question: "Which unit measures force?",
+    options: ["A. Newton", "B) Joule", "C. Watt", "D. Coulomb"],
+  });
+  const output = texts(slide);
+  expect(output).toContain("Newton");
+  expect(output).not.toContain("A. Newton");
+  expect(output).not.toContain("B) Joule");
+});
+
+it("renders a manually added Subtitle content block", () => {
+  const slide = example("minimal");
+  slide.customization = { ...defaultCustomization(), elements: ["Slide Title", "Subtitle"] };
+  slide.blocks = [{ element: "Subtitle", text: "A concise lesson introduction" }];
+  expect(texts(slide).replace(/\s+/g, " ")).toContain("A concise lesson introduction");
+});

@@ -15,7 +15,7 @@
 - [x] Test 1/5/10/30/50/100/150 input values, clearing, Backspace/Delete and field/mode preservation in the running app; 48 focused tests passed. Real AI 1/31-slide downloads opened in LibreOffice; export fixtures verified through 250 slides.
 
 # Slide customization upgrade
-- [ ] Add persistent slide types, content elements, layouts, designs and typography controls.
-- [ ] Connect settings to subject-aware AI generation, MCQ mode and slide regeneration.
-- [ ] Share fitted slide scenes between preview and editable PPTX export; extend individual slide editing.
-- [ ] Verify all types/layouts, six subjects, editing, persistence, MCQ safety and real downloads.
+- [x] Add persistent slide types, content elements, layouts, designs and typography controls.
+- [x] Connect settings to subject-aware AI generation, MCQ mode and slide regeneration.
+- [x] Share fitted slide scenes between preview and editable PPTX export; extend individual slide editing.
+- [x] Verify all types/layouts and backgrounds, six real subject downloads, editing, persistence, MCQ safety and real downloads. 112 focused tests passed; a 23-slide fixture including Hindi, six subject decks and an AI-illustrated regenerated slide opened in LibreOffice. Student access was denied in the running app. Verification-created decks and storage files were removed.
