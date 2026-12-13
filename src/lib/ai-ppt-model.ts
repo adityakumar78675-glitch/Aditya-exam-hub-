@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  contentElements,
+  layoutChoices,
+  slideTypes,
+  type ContentElement,
+  type SlideCustomization,
+  type SlideType,
+} from "./ai-ppt-customization";
 import { correctScientific } from "./sci-symbols";
 import { PPT_HEIGHT, PPT_WIDTH, type PptQuestion } from "./mcq-ppt-model";
 
@@ -13,11 +21,13 @@ export function parseAiSlideCount(value: string): number {
   const count = Number(value);
   if (count === 0) throw new Error("Please enter a number greater than zero.");
   if (!Number.isSafeInteger(count))
-    throw new Error("This number is too large to represent accurately. Enter a smaller whole number.");
+    throw new Error(
+      "This number is too large to represent accurately. Enter a smaller whole number.",
+    );
   return count;
 }
 
-export const aiSlideLayouts = ["cover", "content", "split", "diagram", "mcq"] as const;
+export const aiSlideLayouts = ["cover", "content", ...layoutChoices] as const;
 export type AiSlideLayout = (typeof aiSlideLayouts)[number];
 
 export type AiSlide = {
@@ -27,6 +37,12 @@ export type AiSlide = {
   layout: AiSlideLayout;
   diagram: string[];
   imageData?: string;
+  slideType?: SlideType;
+  subtitle?: string;
+  blocks?: { element: ContentElement; text: string }[];
+  table?: string[][];
+  imagePrompt?: string;
+  customization?: SlideCustomization;
   questionNumber?: number;
   options?: string[];
 };
@@ -36,10 +52,11 @@ export type AiPresentationDocument = {
   title: string;
   subject: string;
   classLevel: string;
-  language: "English" | "Hindi";
+  language: "English" | "Hindi" | "Hinglish";
   sourceMode: "topic" | "pdf" | "text" | "test";
   sourceName?: string;
   slides: AiSlide[];
+  customization?: SlideCustomization;
   status: "draft" | "ready";
   pptxPath?: string | null;
   downloadCount: number;
@@ -65,7 +82,19 @@ export function emptyAiSlide(layout: AiSlideLayout = "content"): AiSlide {
 const generatedSlideSchema = z.object({
   title: z.string().trim().min(1).max(240),
   bullets: z.array(z.string().trim().min(1).max(700)).max(6),
-  layout: z.enum(["cover", "content", "split", "diagram"]),
+  layout: z.enum(aiSlideLayouts),
+  slideType: z.enum(slideTypes).optional(),
+  blocks: z
+    .array(z.object({ element: z.enum(contentElements), text: z.string().max(700) }))
+    .max(8)
+    .optional(),
+  subtitle: z.string().max(300).optional(),
+  table: z
+    .array(z.array(z.string().max(180)).max(4))
+    .max(6)
+    .optional(),
+  options: z.array(z.string().max(700)).max(4).optional(),
+  imagePrompt: z.string().max(700).optional(),
   diagram: z.array(z.string().trim().min(1).max(100)).max(5),
 });
 
@@ -74,22 +103,90 @@ const generatedSchema = z.object({
   slides: z.array(generatedSlideSchema).min(1),
 });
 
-export function normalizeGeneratedPresentation(input: unknown, expectedSlides: number, startSlide = 1) {
+export function normalizeGeneratedPresentation(
+  input: unknown,
+  expectedSlides: number,
+  startSlide = 1,
+  settings?: SlideCustomization,
+) {
   const parsed = generatedSchema.parse(input);
   if (parsed.slides.length !== expectedSlides) {
     throw new Error(
       `AI returned ${parsed.slides.length} slides instead of ${expectedSlides}. Please generate again.`,
     );
   }
+  if (
+    settings &&
+    !settings.automaticTypes &&
+    !settings.mcqMode &&
+    parsed.slides.some(
+      (slide) => slide.slideType && !settings.preferredTypes.includes(slide.slideType),
+    )
+  )
+    throw new Error(
+      "AI returned an unselected slide type. Your settings are preserved; generate again.",
+    );
+  for (const slide of parsed.slides)
+    if ((slide.layout === "mcq" || slide.slideType === "MCQ Slide") && slide.options?.length !== 4)
+      throw new Error("Every MCQ slide must contain exactly four options.");
   return {
     title: correctScientific(parsed.title),
     slides: parsed.slides.map(
       (slide, index): AiSlide => ({
         id: createSlideId(),
         title: correctScientific(slide.title),
-        bullets: slide.bullets.map(correctScientific),
-        layout: index === 0 && startSlide === 1 ? "cover" : slide.layout === "cover" ? "content" : slide.layout,
-        diagram: slide.diagram.map(correctScientific),
+        bullets:
+          slide.layout === "mcq" || slide.slideType === "MCQ Slide"
+            ? []
+            : slide.bullets.map(correctScientific),
+        layout: settings
+          ? slide.slideType === "MCQ Slide" || (settings.mcqMode && slide.layout === "mcq")
+            ? "mcq"
+            : settings.layout !== "auto"
+              ? settings.layout
+              : slide.layout
+          : index === 0 && startSlide === 1
+            ? "cover"
+            : slide.layout === "cover"
+              ? "content"
+              : slide.layout,
+        slideType: slide.slideType,
+        subtitle: correctScientific(slide.subtitle ?? ""),
+        blocks: (slide.layout === "mcq" || slide.slideType === "MCQ Slide"
+          ? []
+          : (slide.blocks ?? [])
+        )
+          .filter((block) => !settings || settings.elements.includes(block.element))
+          .filter(
+            (block) =>
+              !settings ||
+              settings.renderFormulas ||
+              !["Formulas", "Mathematical Equations"].includes(block.element),
+          )
+          .map((block) => ({ ...block, text: correctScientific(block.text) })),
+        table:
+          slide.layout !== "mcq" &&
+          slide.slideType !== "MCQ Slide" &&
+          (!settings || settings.elements.includes("Tables"))
+            ? slide.table?.map((row) => row.map(correctScientific))
+            : [],
+        options: slide.options?.map(correctScientific),
+        questionNumber:
+          slide.layout === "mcq" || slide.slideType === "MCQ Slide"
+            ? startSlide + index
+            : undefined,
+        imagePrompt:
+          settings?.generateImages && settings.elements.includes("Images") ? slide.imagePrompt : "",
+        customization: settings,
+        diagram:
+          slide.layout === "mcq" ||
+          slide.slideType === "MCQ Slide" ||
+          (settings &&
+            (!settings.generateDiagrams ||
+              (!settings.elements.includes("Diagrams") &&
+                !settings.elements.includes("Flowcharts"))))
+            ? []
+            : slide.diagram.map(correctScientific),
       }),
     ),
   };
@@ -123,7 +220,9 @@ export async function generateAiPresentationBatches(
       previousTitles: slides.slice(-20).map((slide) => slide.title),
     });
     if (result.slides.length !== slideCount)
-      throw new Error(`AI returned ${result.slides.length} slides instead of ${slideCount}. Please generate again.`);
+      throw new Error(
+        `AI returned ${result.slides.length} slides instead of ${slideCount}. Please generate again.`,
+      );
     if (!title) title = result.title;
     slides.push(...result.slides);
     onProgress(slides.length, totalSlides);
@@ -131,16 +230,23 @@ export async function generateAiPresentationBatches(
   return { title, slides };
 }
 
-export function normalizeRegeneratedSlide(input: unknown, allowCover = false): Omit<AiSlide, "id"> {
+export function normalizeRegeneratedSlide(
+  input: unknown,
+  allowCover = false,
+  settings?: SlideCustomization,
+): Omit<AiSlide, "id"> {
   const slide = generatedSlideSchema.parse(input);
   if (slide.layout === "cover" && !allowCover)
     throw new Error("A regenerated content slide cannot use the cover layout.");
-  return {
-    title: correctScientific(slide.title),
-    bullets: slide.bullets.map(correctScientific),
-    layout: slide.layout,
-    diagram: slide.diagram.map(correctScientific),
-  };
+  const normalized = normalizeGeneratedPresentation(
+    { title: slide.title, slides: [slide] },
+    1,
+    allowCover ? 1 : 2,
+    settings,
+  ).slides[0];
+  if (!normalized) throw new Error("AI returned no slide.");
+  const { id: _id, ...result } = normalized;
+  return result;
 }
 
 export function questionToAiSlide(question: PptQuestion): AiSlide {
@@ -149,6 +255,7 @@ export function questionToAiSlide(question: PptQuestion): AiSlide {
     title: question.question,
     bullets: [],
     layout: "mcq",
+    slideType: "MCQ Slide",
     diagram: [],
     questionNumber: question.number,
     options: question.options.map((option) => correctScientific(option)),
@@ -175,6 +282,8 @@ export function validateAiDocument(document: AiPresentationDocument) {
         `Slide ${index + 1} is too dense. Use at most 8 points of 900 characters each.`,
       );
     }
+    if (slide.blocks?.some((block) => block.text.length > 900) || (slide.blocks?.length ?? 0) > 8)
+      throw new Error(`Slide ${index + 1} is too dense. Shorten its content blocks.`);
     if (slide.title.length > 1200)
       throw new Error(`Slide ${index + 1} title is too long. Shorten it before export.`);
   }

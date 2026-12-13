@@ -29,6 +29,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { SettingSelect, TypographySettings } from "./AiPptSettings";
+import {
+  defaultCustomization,
+  slideTypes,
+  typeLayouts,
+  backgroundStyles,
+  contentElements,
+  layoutNames,
+  layoutChoices,
+  type SlideCustomization,
+  type SlideType,
+} from "@/lib/ai-ppt-customization";
 import { AiPptSlidePreview } from "./AiPptSlidePreview";
 import {
   emptyAiSlide,
@@ -36,7 +48,7 @@ import {
   type AiSlide,
   type AiSlideLayout,
 } from "@/lib/ai-ppt-model";
-import { regenerateAiPresentationSlide } from "@/lib/ai-ppt.functions";
+import { regenerateAiPresentationSlide, generateAiSlideImage } from "@/lib/ai-ppt.functions";
 
 type Props = {
   value: AiPresentationDocument;
@@ -60,8 +72,11 @@ export function AiPptEditor({
   const [selectedId, setSelectedId] = useState(value.slides[0]?.id ?? "");
   const [previewOnly, setPreviewOnly] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [zoom, setZoom] = useState("100%");
+  const previewRef = useRef<HTMLDivElement>(null);
   const [instruction, setInstruction] = useState("");
   const regenerate = useServerFn(regenerateAiPresentationSlide);
+  const generateImage = useServerFn(generateAiSlideImage);
   const imageInput = useRef<HTMLInputElement>(null);
   const selectedIndex = Math.max(
     0,
@@ -75,6 +90,8 @@ export function AiPptEditor({
   }, [value.slides, selectedId]);
 
   if (!selected) return null;
+  const settings = selected.customization ?? value.customization ?? defaultCustomization();
+  const updateSettings = (customization: SlideCustomization) => updateSelected({ customization });
   const busy = saving || downloading || regenerating;
 
   function updateSelected(patch: Partial<AiSlide>) {
@@ -131,7 +148,7 @@ export function AiPptEditor({
   }
 
   async function regenerateSelected() {
-    if (!selected || selected.layout === "mcq") return;
+    if (!selected || (value.sourceMode === "test" && selected.layout === "mcq")) return;
     setRegenerating(true);
     try {
       const result = await regenerate({
@@ -142,15 +159,33 @@ export function AiPptEditor({
           language: value.language,
           sourceMode: value.sourceMode === "test" ? "topic" : value.sourceMode,
           instruction,
+          customization: {
+            ...settings,
+            layout:
+              selected.layout === "cover" || selected.layout === "content"
+                ? "auto"
+                : selected.layout,
+            mcqMode: selected.layout === "mcq",
+            preferredTypes: selected.slideType ? [selected.slideType] : settings.preferredTypes,
+            automaticTypes: !selected.slideType,
+          },
           slide: {
             title: selected.title,
             bullets: selected.bullets,
             layout: selected.layout,
             diagram: selected.diagram,
+            slideType: selected.slideType,
+            blocks: selected.blocks,
+            table: selected.table,
+            options: selected.options,
           },
         },
       });
-      updateSelected(result);
+      updateSelected({
+        ...result,
+        questionNumber: selected.questionNumber,
+        customization: settings,
+      });
       setInstruction("");
       toast.success("Slide regenerated with AI");
     } catch (error) {
@@ -161,7 +196,7 @@ export function AiPptEditor({
   }
 
   async function replaceImage(file?: File) {
-    if (!file) return;
+    if (!file || selected?.layout === "mcq") return;
     if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
       toast.error("Choose a JPG, PNG or WebP image.");
       return;
@@ -171,9 +206,27 @@ export function AiPptEditor({
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
+      let imageData = String(reader.result);
+      if (file.type === "image/webp") {
+        const image = new Image();
+        image.src = imageData;
+        try {
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          const context = canvas.getContext("2d");
+          if (!context) throw new Error("Image conversion unavailable.");
+          context.drawImage(image, 0, 0);
+          imageData = canvas.toDataURL("image/png");
+        } catch {
+          toast.error("Could not convert this image. Choose PNG or JPG.");
+          return;
+        }
+      }
       updateSelected({
-        imageData: String(reader.result),
+        imageData,
         layout:
           selected?.layout === "mcq" ? "split" : selected?.layout === "cover" ? "content" : "split",
       });
@@ -232,6 +285,7 @@ export function AiPptEditor({
                 onClick={() => setSelectedId(slide.id)}
                 className={`rounded-lg border p-2 text-left transition-colors ${slide.id === selected.id ? "border-primary bg-primary/5" : "border-border hover:bg-muted"}`}
               >
+                <AiPptSlidePreview slide={slide} document={value} slideNumber={index + 1} />
                 <span className="text-[10px] font-bold text-primary">
                   {slide.layout === "mcq" ? `Q.${slide.questionNumber}` : `SLIDE ${index + 1}`}
                 </span>
@@ -242,7 +296,40 @@ export function AiPptEditor({
         </aside>
 
         <div className="order-1 lg:order-2 min-w-0 space-y-3">
-          <AiPptSlidePreview slide={selected} document={value} slideNumber={selectedIndex + 1} />
+          <div className="flex flex-wrap gap-2 items-end">
+            <SettingSelect
+              label="Preview zoom"
+              value={zoom}
+              options={["75%", "100%", "125%", "150%"]}
+              onChange={setZoom}
+            />
+            <Button
+              variant="outline"
+              onClick={() => {
+                const node = previewRef.current;
+                if (node)
+                  void node
+                    .requestFullscreen()
+                    .catch(() => toast.error("Fullscreen is unavailable in this browser."));
+              }}
+            >
+              Fullscreen preview
+            </Button>
+          </div>
+          <div
+            ref={previewRef}
+            role="region"
+            aria-label="Current slide"
+            className="overflow-auto rounded-xl bg-background p-1"
+          >
+            <div style={{ width: zoom === "100%" ? "100%" : zoom }} className="min-w-0 mx-auto">
+              <AiPptSlidePreview
+                slide={selected}
+                document={value}
+                slideNumber={selectedIndex + 1}
+              />
+            </div>
+          </div>
           <div className="flex items-center justify-between">
             <Button
               variant="outline"
@@ -315,6 +402,86 @@ export function AiPptEditor({
                 <Trash2 className="size-4 text-destructive" />
               </Button>
             </div>
+            <SettingSelect
+              label="Slide type"
+              value={
+                selected.slideType ??
+                (selected.layout === "mcq"
+                  ? "MCQ Slide"
+                  : selected.layout === "cover"
+                    ? "Title Slide"
+                    : "Concept Explanation Slide")
+              }
+              options={slideTypes}
+              onChange={(type) => {
+                const layout = typeLayouts[type as SlideType];
+                updateSelected({
+                  slideType: type as SlideType,
+                  layout,
+                  ...(layout === "mcq"
+                    ? {
+                        options:
+                          selected.options?.length === 4 ? selected.options : ["", "", "", ""],
+                        questionNumber: selected.questionNumber ?? selectedIndex + 1,
+                        blocks: [],
+                        bullets: [],
+                        diagram: [],
+                        table: [],
+                        imageData: undefined,
+                      }
+                    : {}),
+                });
+              }}
+            />
+            {selected.layout !== "mcq" && (
+              <SettingSelect
+                label="Slide layout"
+                value={selected.layout}
+                options={[
+                  "cover",
+                  ...layoutChoices.filter((layout) => layout !== "mcq"),
+                  "content",
+                ]}
+                onChange={(layout) => updateSelected({ layout: layout as AiSlideLayout })}
+              />
+            )}
+            <SettingSelect
+              label="Slide background"
+              value={settings.background}
+              options={backgroundStyles}
+              onChange={(background) =>
+                updateSettings({
+                  ...settings,
+                  background: background as SlideCustomization["background"],
+                })
+              }
+            />
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ["Slide navy", "navy"],
+                  ["Slide blue", "blue"],
+                  ["Slide red", "red"],
+                ] as const
+              ).map(([label, key]) => (
+                <label key={key} className="text-xs">
+                  {label}
+                  <input
+                    aria-label={label}
+                    type="color"
+                    value={settings[key]}
+                    onChange={(e) => updateSettings({ ...settings, [key]: e.target.value })}
+                    className="mt-1 h-8 w-full"
+                  />
+                </label>
+              ))}
+            </div>
+            <details>
+              <summary className="cursor-pointer text-sm font-semibold">Slide typography</summary>
+              <div className="mt-3">
+                <TypographySettings value={settings} onChange={updateSettings} />
+              </div>
+            </details>
             <div className="space-y-2">
               <Label htmlFor="slide-title">
                 {selected.layout === "mcq" ? "Question" : "Slide title"}
@@ -329,6 +496,21 @@ export function AiPptEditor({
             {selected.layout === "mcq" ? (
               <div className="space-y-2">
                 <Label>Four options (answers are never included)</Label>
+                {value.sourceMode !== "test" && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={regenerating}
+                    onClick={() => void regenerateSelected()}
+                  >
+                    Regenerate this slide
+                  </Button>
+                )}
+                {value.sourceMode === "test" && (
+                  <p className="text-xs text-muted-foreground">
+                    Original test questions are never rewritten by AI.
+                  </p>
+                )}
                 {selected.options?.map((option, index) => (
                   <div key={index} className="flex items-center gap-2">
                     <span className="grid size-8 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground text-xs font-bold">
@@ -348,24 +530,109 @@ export function AiPptEditor({
               </div>
             ) : (
               <>
+                <div className="space-y-3">
+                  <h4 className="text-sm font-semibold">Content elements</h4>
+                  {(selected.blocks ?? []).map((block, index) => (
+                    <div key={index} className="rounded-lg border border-border p-3 space-y-2">
+                      <SettingSelect
+                        label={`Content type ${index + 1}`}
+                        value={block.element}
+                        options={contentElements.filter(
+                          (element) =>
+                            !["Slide Title", "Images", "Diagrams", "Tables", "Flowcharts"].includes(
+                              element,
+                            ),
+                        )}
+                        onChange={(element) => {
+                          const blocks = [...(selected.blocks ?? [])];
+                          blocks[index] = { ...block, element: element as typeof block.element };
+                          updateSelected({
+                            blocks,
+                            customization: {
+                              ...settings,
+                              elements: settings.elements.includes(element as typeof block.element)
+                                ? settings.elements
+                                : [...settings.elements, element as typeof block.element],
+                            },
+                          });
+                        }}
+                      />
+                      <Textarea
+                        aria-label={`Content text ${index + 1}`}
+                        rows={3}
+                        value={block.text}
+                        onChange={(e) => {
+                          const blocks = [...(selected.blocks ?? [])];
+                          blocks[index] = { ...block, text: e.target.value };
+                          updateSelected({ blocks });
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          updateSelected({ blocks: selected.blocks?.filter((_, i) => i !== index) })
+                        }
+                      >
+                        Remove content {index + 1}
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        updateSelected({
+                          blocks: [
+                            ...(selected.blocks ?? []),
+                            { element: "Main Explanation", text: "" },
+                          ],
+                          customization: {
+                            ...settings,
+                            elements: [
+                              ...new Set([...settings.elements, "Main Explanation" as const]),
+                            ],
+                          },
+                        })
+                      }
+                    >
+                      Add content
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        updateSelected({
+                          blocks: [...(selected.blocks ?? []), { element: "Formulas", text: "" }],
+                          layout: "formula",
+                          customization: {
+                            ...settings,
+                            renderFormulas: true,
+                            elements: [...new Set([...settings.elements, "Formulas" as const])],
+                          },
+                        })
+                      }
+                    >
+                      Add formula
+                    </Button>
+                  </div>
+                </div>
                 <div className="space-y-2">
-                  <Label htmlFor="slide-layout">Layout</Label>
-                  <Select
-                    value={selected.layout}
-                    onValueChange={(layout) => updateSelected({ layout: layout as AiSlideLayout })}
-                  >
-                    <SelectTrigger id="slide-layout">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="cover" disabled={selectedIndex !== 0}>
-                        Cover
-                      </SelectItem>
-                      <SelectItem value="content">Title + content</SelectItem>
-                      <SelectItem value="split">Text + visual</SelectItem>
-                      <SelectItem value="diagram">Process diagram</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <Label htmlFor="slide-subtitle">Subtitle</Label>
+                  <Input
+                    id="slide-subtitle"
+                    value={selected.subtitle ?? ""}
+                    onChange={(e) =>
+                      updateSelected({
+                        subtitle: e.target.value,
+                        customization: {
+                          ...settings,
+                          elements: [...new Set([...settings.elements, "Subtitle" as const])],
+                        },
+                      })
+                    }
+                  />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="slide-points">Slide text — one point per line</Label>
@@ -378,7 +645,26 @@ export function AiPptEditor({
                     }
                   />
                 </div>
-                {(selected.layout === "split" || selected.layout === "diagram") && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    updateSelected({
+                      layout: "diagram",
+                      diagram: selected.diagram.length ? selected.diagram : [""],
+                      customization: {
+                        ...settings,
+                        generateDiagrams: true,
+                        elements: [...new Set([...settings.elements, "Diagrams" as const])],
+                      },
+                    })
+                  }
+                >
+                  Add diagram
+                </Button>
+                {(selected.layout === "split" ||
+                  selected.layout === "diagram" ||
+                  selected.diagram.length > 0) && (
                   <div className="space-y-2">
                     <Label htmlFor="diagram-labels">Diagram labels — one per line</Label>
                     <Textarea
@@ -395,6 +681,31 @@ export function AiPptEditor({
                     </p>
                   </div>
                 )}
+                <div className="space-y-2">
+                  <Label htmlFor="slide-table">
+                    Table — one row per line, separate cells with |
+                  </Label>
+                  <Textarea
+                    id="slide-table"
+                    rows={3}
+                    value={selected.table?.map((row) => row.join(" | ")).join("\n") ?? ""}
+                    onChange={(e) =>
+                      updateSelected({
+                        table: e.target.value
+                          ? e.target.value
+                              .split("\n")
+                              .slice(0, 6)
+                              .map((row) =>
+                                row
+                                  .split("|")
+                                  .slice(0, 4)
+                                  .map((cell) => cell.trim()),
+                              )
+                          : [],
+                      })
+                    }
+                  />
+                </div>
                 <input
                   ref={imageInput}
                   type="file"
@@ -421,6 +732,37 @@ export function AiPptEditor({
                     </Button>
                   )}
                 </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={regenerating}
+                  onClick={async () => {
+                    setRegenerating(true);
+                    try {
+                      const result = await generateImage({
+                        data: {
+                          prompt:
+                            `${value.subject}: ${selected.title}. ${selected.blocks?.map((block) => block.text).join(" ") ?? selected.bullets.join(" ")}`.slice(
+                              0,
+                              900,
+                            ),
+                        },
+                      });
+                      updateSelected({ imageData: result.imageData, layout: "split" });
+                    } catch (error) {
+                      toast.error(
+                        error instanceof Error ? error.message : "Image generation failed.",
+                      );
+                    } finally {
+                      setRegenerating(false);
+                    }
+                  }}
+                >
+                  Generate slide image with AI
+                </Button>
+                <p className="text-xs text-muted-foreground">
+                  Image generation uses additional AI credits.
+                </p>
                 <div className="rounded-xl bg-muted p-3 space-y-2">
                   <Label htmlFor="regenerate-instruction">AI instruction (optional)</Label>
                   <Input

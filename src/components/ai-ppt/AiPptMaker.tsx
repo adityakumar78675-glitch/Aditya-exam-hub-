@@ -22,7 +22,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { useAuth } from "@/lib/auth";
-import { generateAiPresentation } from "@/lib/ai-ppt.functions";
+import { generateAiPresentation, generateAiSlideImage } from "@/lib/ai-ppt.functions";
 import { getPptQuestions, listPptTests } from "@/lib/mcq-ppt.functions";
 import { extractPdfForPresentation } from "@/lib/ai-ppt-pdf";
 import { buildAiPpt, downloadAiPresentation } from "@/lib/ai-ppt";
@@ -48,6 +48,9 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
+import { AiPptSettings } from "./AiPptSettings";
+import { defaultCustomization, validateCustomization } from "@/lib/ai-ppt-customization";
+import { emptyAiSlide } from "@/lib/ai-ppt-model";
 import { AiPptEditor } from "./AiPptEditor";
 
 type PresentationRow = Database["public"]["Tables"]["ai_presentations"]["Row"];
@@ -72,7 +75,11 @@ function rowToDocument(row: PresentationRow): AiPresentationDocument {
     title: row.title,
     subject: row.subject ?? "",
     classLevel: row.class_level ?? "",
-    language: row.language === "Hindi" ? "Hindi" : "English",
+    language:
+      row.language === "Hindi" ? "Hindi" : row.language === "Hinglish" ? "Hinglish" : "English",
+    customization: Array.isArray(row.slides)
+      ? (row.slides as unknown as AiSlide[])[0]?.customization
+      : undefined,
     sourceMode: (["topic", "pdf", "text", "test"].includes(row.source_mode)
       ? row.source_mode
       : "topic") as AiPresentationDocument["sourceMode"],
@@ -88,6 +95,8 @@ export function AiPptMaker() {
   const { user, role, loading } = useAuth();
   const queryClient = useQueryClient();
   const generate = useServerFn(generateAiPresentation);
+  const generateImage = useServerFn(generateAiSlideImage);
+  const [customization, setCustomization] = useState(defaultCustomization);
   const listTests = useServerFn(listPptTests);
   const getQuestions = useServerFn(getPptQuestions);
   const [view, setView] = useState<View>("dashboard");
@@ -97,7 +106,7 @@ export function AiPptMaker() {
   const [topic, setTopic] = useState("");
   const [subject, setSubject] = useState("Physics");
   const [classLevel, setClassLevel] = useState("Class 12th");
-  const [language, setLanguage] = useState<"English" | "Hindi">("English");
+  const [language, setLanguage] = useState<"English" | "Hindi" | "Hinglish">("English");
   const [slideCount, setSlideCount] = useState("10");
   const [difficulty, setDifficulty] = useState<"Beginner" | "Intermediate" | "Advanced">(
     "Intermediate",
@@ -159,7 +168,14 @@ export function AiPptMaker() {
       language: value.language,
       source_mode: value.sourceMode,
       source_name: value.sourceName || null,
-      slides: JSON.parse(JSON.stringify(value.slides)) as NonNullable<Json>,
+      slides: JSON.parse(
+        JSON.stringify(
+          value.slides.map((slide) => ({
+            ...slide,
+            customization: slide.customization ?? value.customization ?? defaultCustomization(),
+          })),
+        ),
+      ) as NonNullable<Json>,
       slide_count: value.slides.length,
       status: value.status,
       generation_status: "completed",
@@ -196,6 +212,10 @@ export function AiPptMaker() {
     setGenerationDetail("");
     setGenerationStage(0);
     try {
+      validateCustomization({
+        ...customization,
+        mcqMode: mode === "test" || customization.mcqMode,
+      });
       let next: AiPresentationDocument;
       if (mode === "test") {
         if (!testId) throw new Error("Select an existing test.");
@@ -211,7 +231,11 @@ export function AiPptMaker() {
           language: testLanguage === "hi" ? "Hindi" : "English",
           sourceMode: "test",
           sourceName: result.test.title,
-          slides: result.questions.map(questionToAiSlide),
+          slides: result.questions.map((question) => ({
+            ...questionToAiSlide(question),
+            customization,
+          })),
+          customization,
           status: "draft",
           downloadCount: 0,
         };
@@ -238,19 +262,21 @@ export function AiPptMaker() {
         setGenerationStage(1);
         const result = await generateAiPresentationBatches(
           requestedSlides,
-          (batch) => generate({
-            data: {
-              mode,
-              topic: topic.trim(),
-              subject: subject.trim(),
-              classLevel: classLevel.trim(),
-              language,
-              ...batch,
-              difficulty,
-              sourceText: text,
-              sourceName,
-            },
-          }),
+          (batch) =>
+            generate({
+              data: {
+                mode,
+                topic: topic.trim(),
+                subject: subject.trim(),
+                classLevel: classLevel.trim(),
+                language,
+                ...batch,
+                difficulty,
+                sourceText: text,
+                sourceName,
+                customization,
+              },
+            }),
           (completed, total) => {
             setGenerationStage(2);
             setGenerationDetail(
@@ -267,9 +293,56 @@ export function AiPptMaker() {
           sourceMode: mode,
           sourceName: sourceName || undefined,
           slides: result.slides,
+          customization,
           status: "draft",
           downloadCount: 0,
         };
+      }
+      if (mode === "test") {
+        const additions: AiSlide[] = [];
+        if (customization.questionTitle)
+          additions.push({
+            ...emptyAiSlide("cover"),
+            title: next.title,
+            bullets: [],
+            slideType: "Title Slide",
+            customization,
+          });
+        if (customization.chapterIntro)
+          additions.push({
+            ...emptyAiSlide("minimal"),
+            title: next.subject || next.title,
+            bullets: [next.title],
+            slideType: "Introduction Slide",
+            customization,
+          });
+        next.slides = [...additions, ...next.slides];
+        if (customization.thankYou)
+          next.slides.push({
+            ...emptyAiSlide("minimal"),
+            title: "Thank you",
+            bullets: [],
+            slideType: "Conclusion Slide",
+            customization,
+          });
+      }
+      if (mode !== "test" && customization.generateImages) {
+        for (const slide of next.slides) {
+          if (!slide.imagePrompt || slide.layout === "mcq") continue;
+          setGenerationDetail(`Generating illustration for “${slide.title}”…`);
+          try {
+            const image = await generateImage({ data: { prompt: slide.imagePrompt } });
+            slide.imageData = image.imageData;
+            if (!["split", "diagram"].includes(slide.layout)) slide.layout = "split";
+          } catch (error) {
+            toast.error(
+              error instanceof Error
+                ? error.message
+                : "Illustration generation failed; slides are preserved.",
+            );
+            break;
+          }
+        }
       }
       setGenerationStage(3);
       setGenerationDetail("Applying the red, blue and white widescreen theme…");
@@ -409,7 +482,7 @@ export function AiPptMaker() {
       <div className="p-4 sm:p-6 lg:p-8">
         <AiPptEditor
           value={document}
-          onChange={setDocument}
+          onChange={(value) => setDocument({ ...value, pptxPath: null, status: "draft" })}
           onBack={() => {
             setView("dashboard");
             void presentations.refetch();
@@ -627,7 +700,13 @@ export function AiPptMaker() {
                     <Select
                       value={language}
                       onValueChange={(value) =>
-                        setLanguage(value === "Hindi" ? "Hindi" : "English")
+                        setLanguage(
+                          value === "Hindi"
+                            ? "Hindi"
+                            : value === "Hinglish"
+                              ? "Hinglish"
+                              : "English",
+                        )
                       }
                     >
                       <SelectTrigger>
@@ -636,6 +715,7 @@ export function AiPptMaker() {
                       <SelectContent>
                         <SelectItem value="English">English</SelectItem>
                         <SelectItem value="Hindi">Hindi</SelectItem>
+                        <SelectItem value="Hinglish">Hinglish</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -676,6 +756,11 @@ export function AiPptMaker() {
               )}
             </div>
           </Tabs>
+          <AiPptSettings
+            value={customization}
+            onChange={setCustomization}
+            testMode={mode === "test"}
+          />
           {(generating || generationStage > 0) && (
             <div className="rounded-2xl border border-border bg-card p-5">
               <div className="grid gap-3 sm:grid-cols-3">
@@ -811,6 +896,7 @@ export function AiPptMaker() {
                 {filteredRows.map((row) => (
                   <article
                     key={row.id}
+                    data-testid={`presentation-${row.id}`}
                     className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:p-5"
                   >
                     <div className="flex gap-3 min-w-0">
