@@ -16,6 +16,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as AuthenticatedAiPptRouteImport } from './routes/_authenticated/ai-ppt'
 import { Route as AuthenticatedBatchesRouteImport } from './routes/_authenticated/batches'
 import { Route as AuthenticatedCommunityRouteImport } from './routes/_authenticated/community'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
@@ -26,8 +27,6 @@ import { Route as AuthenticatedTestsRouteImport } from './routes/_authenticated/
 import { Route as ApiChatRouteImport } from './routes/api/chat'
 import { Route as AuthenticatedBatchesBatchIdRouteImport } from './routes/_authenticated/batches.$batchId'
 import { Route as AuthenticatedLecturesLectureIdRouteImport } from './routes/_authenticated/lectures.$lectureId'
-import { Route as AuthenticatedMoviesIndexRouteImport } from './routes/_authenticated/movies.index'
-import { Route as AuthenticatedMoviesMovieIdRouteImport } from './routes/_authenticated/movies.$movieId'
 import { Route as AuthenticatedTestsIndexRouteImport } from './routes/_authenticated/tests.index'
 import { Route as AuthenticatedTestsTestIdRouteImport } from './routes/_authenticated/tests.$testId'
 import { Route as ApiPublicInitAdminRouteImport } from './routes/api/public/init-admin'
@@ -67,6 +66,11 @@ const SignupRoute = SignupRouteImport.update({
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
+const AuthenticatedAiPptRoute = AuthenticatedAiPptRouteImport.update({
+  id: '/ai-ppt',
+  path: '/ai-ppt',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
 const AuthenticatedBatchesRoute = AuthenticatedBatchesRouteImport.update({
@@ -121,18 +125,6 @@ const AuthenticatedLecturesLectureIdRoute =
     path: '/lectures/$lectureId',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
-const AuthenticatedMoviesIndexRoute =
-  AuthenticatedMoviesIndexRouteImport.update({
-    id: '/movies/',
-    path: '/movies/',
-    getParentRoute: () => AuthenticatedRoute,
-  } as any)
-const AuthenticatedMoviesMovieIdRoute =
-  AuthenticatedMoviesMovieIdRouteImport.update({
-    id: '/movies/$movieId',
-    path: '/movies/$movieId',
-    getParentRoute: () => AuthenticatedRoute,
-  } as any)
 const AuthenticatedTestsIndexRoute = AuthenticatedTestsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -175,6 +167,7 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof ResetPasswordRoute
   '/signup': typeof SignupRoute
   '/admin': typeof AuthenticatedAdminRoute
+  '/ai-ppt': typeof AuthenticatedAiPptRoute
   '/batches': typeof AuthenticatedBatchesRouteWithChildren
   '/community': typeof AuthenticatedCommunityRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
@@ -185,10 +178,8 @@ export interface FileRoutesByFullPath {
   '/api/chat': typeof ApiChatRoute
   '/batches/$batchId': typeof AuthenticatedBatchesBatchIdRoute
   '/lectures/$lectureId': typeof AuthenticatedLecturesLectureIdRoute
-  '/movies/$movieId': typeof AuthenticatedMoviesMovieIdRoute
   '/tests/$testId': typeof AuthenticatedTestsTestIdRouteWithChildren
   '/api/public/init-admin': typeof ApiPublicInitAdminRoute
-  '/movies/': typeof AuthenticatedMoviesIndexRoute
   '/tests/': typeof AuthenticatedTestsIndexRoute
   '/tests/$testId/attempt': typeof AuthenticatedTestsTestIdAttemptRoute
   '/tests/$testId/result': typeof AuthenticatedTestsTestIdResultRoute
@@ -201,6 +192,7 @@ export interface FileRoutesByTo {
   '/reset-password': typeof ResetPasswordRoute
   '/signup': typeof SignupRoute
   '/admin': typeof AuthenticatedAdminRoute
+  '/ai-ppt': typeof AuthenticatedAiPptRoute
   '/batches': typeof AuthenticatedBatchesRouteWithChildren
   '/community': typeof AuthenticatedCommunityRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
@@ -210,9 +202,7 @@ export interface FileRoutesByTo {
   '/api/chat': typeof ApiChatRoute
   '/batches/$batchId': typeof AuthenticatedBatchesBatchIdRoute
   '/lectures/$lectureId': typeof AuthenticatedLecturesLectureIdRoute
-  '/movies/$movieId': typeof AuthenticatedMoviesMovieIdRoute
   '/api/public/init-admin': typeof ApiPublicInitAdminRoute
-  '/movies': typeof AuthenticatedMoviesIndexRoute
   '/tests': typeof AuthenticatedTestsIndexRoute
   '/tests/$testId/attempt': typeof AuthenticatedTestsTestIdAttemptRoute
   '/tests/$testId/result': typeof AuthenticatedTestsTestIdResultRoute
@@ -227,6 +217,7 @@ export interface FileRoutesById {
   '/reset-password': typeof ResetPasswordRoute
   '/signup': typeof SignupRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
+  '/_authenticated/ai-ppt': typeof AuthenticatedAiPptRoute
   '/_authenticated/batches': typeof AuthenticatedBatchesRouteWithChildren
   '/_authenticated/community': typeof AuthenticatedCommunityRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
@@ -237,10 +228,8 @@ export interface FileRoutesById {
   '/api/chat': typeof ApiChatRoute
   '/_authenticated/batches/$batchId': typeof AuthenticatedBatchesBatchIdRoute
   '/_authenticated/lectures/$lectureId': typeof AuthenticatedLecturesLectureIdRoute
-  '/_authenticated/movies/$movieId': typeof AuthenticatedMoviesMovieIdRoute
   '/_authenticated/tests/$testId': typeof AuthenticatedTestsTestIdRouteWithChildren
   '/api/public/init-admin': typeof ApiPublicInitAdminRoute
-  '/_authenticated/movies/': typeof AuthenticatedMoviesIndexRoute
   '/_authenticated/tests/': typeof AuthenticatedTestsIndexRoute
   '/_authenticated/tests/$testId/attempt': typeof AuthenticatedTestsTestIdAttemptRoute
   '/_authenticated/tests/$testId/result': typeof AuthenticatedTestsTestIdResultRoute
@@ -255,6 +244,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/signup'
     | '/admin'
+    | '/ai-ppt'
     | '/batches'
     | '/community'
     | '/dashboard'
@@ -265,10 +255,8 @@ export interface FileRouteTypes {
     | '/api/chat'
     | '/batches/$batchId'
     | '/lectures/$lectureId'
-    | '/movies/$movieId'
     | '/tests/$testId'
     | '/api/public/init-admin'
-    | '/movies/'
     | '/tests/'
     | '/tests/$testId/attempt'
     | '/tests/$testId/result'
@@ -281,6 +269,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/signup'
     | '/admin'
+    | '/ai-ppt'
     | '/batches'
     | '/community'
     | '/dashboard'
@@ -290,9 +279,7 @@ export interface FileRouteTypes {
     | '/api/chat'
     | '/batches/$batchId'
     | '/lectures/$lectureId'
-    | '/movies/$movieId'
     | '/api/public/init-admin'
-    | '/movies'
     | '/tests'
     | '/tests/$testId/attempt'
     | '/tests/$testId/result'
@@ -306,6 +293,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/signup'
     | '/_authenticated/admin'
+    | '/_authenticated/ai-ppt'
     | '/_authenticated/batches'
     | '/_authenticated/community'
     | '/_authenticated/dashboard'
@@ -316,10 +304,8 @@ export interface FileRouteTypes {
     | '/api/chat'
     | '/_authenticated/batches/$batchId'
     | '/_authenticated/lectures/$lectureId'
-    | '/_authenticated/movies/$movieId'
     | '/_authenticated/tests/$testId'
     | '/api/public/init-admin'
-    | '/_authenticated/movies/'
     | '/_authenticated/tests/'
     | '/_authenticated/tests/$testId/attempt'
     | '/_authenticated/tests/$testId/result'
@@ -386,6 +372,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/ai-ppt': {
+      id: '/_authenticated/ai-ppt'
+      path: '/ai-ppt'
+      fullPath: '/ai-ppt'
+      preLoaderRoute: typeof AuthenticatedAiPptRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/batches': {
@@ -456,20 +449,6 @@ declare module '@tanstack/react-router' {
       path: '/lectures/$lectureId'
       fullPath: '/lectures/$lectureId'
       preLoaderRoute: typeof AuthenticatedLecturesLectureIdRouteImport
-      parentRoute: typeof AuthenticatedRoute
-    }
-    '/_authenticated/movies/': {
-      id: '/_authenticated/movies/'
-      path: '/movies'
-      fullPath: '/movies/'
-      preLoaderRoute: typeof AuthenticatedMoviesIndexRouteImport
-      parentRoute: typeof AuthenticatedRoute
-    }
-    '/_authenticated/movies/$movieId': {
-      id: '/_authenticated/movies/$movieId'
-      path: '/movies/$movieId'
-      fullPath: '/movies/$movieId'
-      preLoaderRoute: typeof AuthenticatedMoviesMovieIdRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/tests/': {
@@ -561,6 +540,7 @@ const AuthenticatedTestsRouteWithChildren =
 
 interface AuthenticatedRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRoute
+  AuthenticatedAiPptRoute: typeof AuthenticatedAiPptRoute
   AuthenticatedBatchesRoute: typeof AuthenticatedBatchesRouteWithChildren
   AuthenticatedCommunityRoute: typeof AuthenticatedCommunityRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
@@ -569,12 +549,11 @@ interface AuthenticatedRouteChildren {
   AuthenticatedProfileRoute: typeof AuthenticatedProfileRoute
   AuthenticatedTestsRoute: typeof AuthenticatedTestsRouteWithChildren
   AuthenticatedLecturesLectureIdRoute: typeof AuthenticatedLecturesLectureIdRoute
-  AuthenticatedMoviesMovieIdRoute: typeof AuthenticatedMoviesMovieIdRoute
-  AuthenticatedMoviesIndexRoute: typeof AuthenticatedMoviesIndexRoute
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRoute,
+  AuthenticatedAiPptRoute: AuthenticatedAiPptRoute,
   AuthenticatedBatchesRoute: AuthenticatedBatchesRouteWithChildren,
   AuthenticatedCommunityRoute: AuthenticatedCommunityRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
@@ -583,8 +562,6 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedProfileRoute: AuthenticatedProfileRoute,
   AuthenticatedTestsRoute: AuthenticatedTestsRouteWithChildren,
   AuthenticatedLecturesLectureIdRoute: AuthenticatedLecturesLectureIdRoute,
-  AuthenticatedMoviesMovieIdRoute: AuthenticatedMoviesMovieIdRoute,
-  AuthenticatedMoviesIndexRoute: AuthenticatedMoviesIndexRoute,
 }
 
 const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(

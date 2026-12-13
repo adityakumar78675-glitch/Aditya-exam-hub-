@@ -1,5 +1,11 @@
-# MCQ to PowerPoint
-- [x] Add admin-verified, answer-free test/question reads.
-- [x] Add selection, ordering, optional cover, preview and editable PPTX download inside Test Management.
-- [x] Run 22 tests covering 10/50/100 layouts, Unicode, answer exclusion, admin checks and overflow; download real 10/50/100-question decks as admin and inspect preview/mobile and rendered PowerPoint.
-- [ ] Verify opening in Microsoft PowerPoint and Google Slides: those external applications are unavailable in this environment; LibreOffice opening/rendering was verified.
+# AI PPT Maker
+- [ ] Remove Movies navigation, admin tools, upload UI and student routes while preserving existing movie data/files.
+- [ ] Add admin-only AI PPT Maker dashboard and private presentation library.
+- [ ] Connect Topic, PDF and Text modes to server-side AI; add answer-safe Test to PPT.
+- [ ] Add editable slide preview/editor, regeneration, layouts, image replacement and genuine PPTX downloads.
+- [ ] Add focused automated tests and verify admin flows, PDF extraction, Hindi/English, 16:9 output and saved downloads.
+- [ ] Address the three active storage security findings without weakening access.
+
+# Existing MCQ to PowerPoint
+- [x] Admin-verified answer-free reads, selection, preview and editable downloads.
+- [ ] Microsoft PowerPoint and Google Slides opening remain externally unverified; LibreOffice rendering was verified previously.

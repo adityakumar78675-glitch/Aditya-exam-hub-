@@ -75,6 +75,70 @@ export type Database = {
           },
         ]
       }
+      ai_presentations: {
+        Row: {
+          class_level: string | null
+          created_at: string
+          download_count: number
+          downloaded_at: string | null
+          error_message: string | null
+          generation_status: string
+          id: string
+          language: string
+          pptx_path: string | null
+          slide_count: number
+          slides: NonNullable<Json>
+          source_mode: string
+          source_name: string | null
+          status: string
+          subject: string | null
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          class_level?: string | null
+          created_at?: string
+          download_count?: number
+          downloaded_at?: string | null
+          error_message?: string | null
+          generation_status?: string
+          id?: string
+          language?: string
+          pptx_path?: string | null
+          slide_count?: number
+          slides?: NonNullable<Json>
+          source_mode: string
+          source_name?: string | null
+          status?: string
+          subject?: string | null
+          title: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          class_level?: string | null
+          created_at?: string
+          download_count?: number
+          downloaded_at?: string | null
+          error_message?: string | null
+          generation_status?: string
+          id?: string
+          language?: string
+          pptx_path?: string | null
+          slide_count?: number
+          slides?: NonNullable<Json>
+          source_mode?: string
+          source_name?: string | null
+          status?: string
+          subject?: string | null
+          title?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       batches: {
         Row: {
           class_level: string

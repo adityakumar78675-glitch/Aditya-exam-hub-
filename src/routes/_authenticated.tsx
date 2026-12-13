@@ -1,7 +1,7 @@
 import { createFileRoute, Outlet, Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
-import { Home, BookOpen, Video, Trophy, User, LogOut, Shield, Menu, X, Users, FileText, Clapperboard } from "lucide-react";
+import { Home, BookOpen, Video, Trophy, User, LogOut, Shield, Menu, X, Users, FileText, Presentation } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MasterJiFloatingButton } from "@/components/MasterJi";
 import { NotificationBell } from "@/components/NotificationBell";
@@ -31,15 +31,15 @@ function AuthLayout() {
   }
 
   const nav = [
-    { to: "/dashboard", label: "Dashboard", icon: Home, auth: true },
-    { to: "/batches", label: "Browse Batches", icon: BookOpen, auth: false },
-    { to: "/live", label: "Live Classes", icon: Video, auth: false },
-    { to: "/tests", label: "Practice Tests", icon: Trophy, auth: false },
-    { to: "/community", label: "Community", icon: Users, auth: true },
-    { to: "/notes", label: "Extra Notes", icon: FileText, auth: true },
-    { to: "/movies", label: "Movies", icon: Clapperboard, auth: true },
-    { to: "/profile", label: "Profile", icon: User, auth: true },
-  ].filter((n) => user || !n.auth);
+    { to: "/dashboard", label: "Dashboard", icon: Home, auth: true, admin: false },
+    { to: "/batches", label: "Browse Batches", icon: BookOpen, auth: false, admin: false },
+    { to: "/live", label: "Live Classes", icon: Video, auth: false, admin: false },
+    { to: "/tests", label: "Practice Tests", icon: Trophy, auth: false, admin: false },
+    { to: "/community", label: "Community", icon: Users, auth: true, admin: false },
+    { to: "/notes", label: "Extra Notes", icon: FileText, auth: true, admin: false },
+    { to: "/ai-ppt", label: "AI PPT Maker", icon: Presentation, auth: true, admin: true },
+    { to: "/profile", label: "Profile", icon: User, auth: true, admin: false },
+  ].filter((n) => (user || !n.auth) && (!n.admin || role === "admin"));
 
   const SidebarInner = (
     <>

@@ -1,0 +1,885 @@
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import {
+  BookOpen,
+  Check,
+  Clock3,
+  Download,
+  FileText,
+  Files,
+  GraduationCap,
+  Layers3,
+  Loader2,
+  Plus,
+  Presentation,
+  Sparkles,
+  Trash2,
+  Upload,
+  WandSparkles,
+} from "lucide-react";
+import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
+import type { Database, Json } from "@/integrations/supabase/types";
+import { useAuth } from "@/lib/auth";
+import { generateAiPresentation } from "@/lib/ai-ppt.functions";
+import { getPptQuestions, listPptTests } from "@/lib/mcq-ppt.functions";
+import { extractPdfForPresentation } from "@/lib/ai-ppt-pdf";
+import { buildAiPpt, downloadAiPresentation } from "@/lib/ai-ppt";
+import { downloadPpt, PPTX_MIME } from "@/lib/mcq-ppt";
+import { questionToAiSlide, type AiPresentationDocument, type AiSlide } from "@/lib/ai-ppt-model";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge } from "@/components/ui/badge";
+import { AiPptEditor } from "./AiPptEditor";
+
+type PresentationRow = Database["public"]["Tables"]["ai_presentations"]["Row"];
+type View = "dashboard" | "create" | "editor";
+type LibraryFilter = "all" | "recent" | "draft" | "downloaded";
+type CreationMode = "topic" | "pdf" | "text" | "test";
+
+const progressLabels = [
+  "Understanding content",
+  "Creating outline",
+  "Generating slides",
+  "Designing presentation",
+  "Preparing PowerPoint",
+  "Completed",
+];
+const selectColumns =
+  "id,user_id,title,subject,class_level,language,source_mode,source_name,slides,slide_count,status,generation_status,pptx_path,download_count,downloaded_at,error_message,created_at,updated_at" as const;
+
+function rowToDocument(row: PresentationRow): AiPresentationDocument {
+  return {
+    id: row.id,
+    title: row.title,
+    subject: row.subject ?? "",
+    classLevel: row.class_level ?? "",
+    language: row.language === "Hindi" ? "Hindi" : "English",
+    sourceMode: (["topic", "pdf", "text", "test"].includes(row.source_mode)
+      ? row.source_mode
+      : "topic") as AiPresentationDocument["sourceMode"],
+    sourceName: row.source_name ?? undefined,
+    slides: Array.isArray(row.slides) ? (row.slides as unknown as AiSlide[]) : [],
+    status: row.status === "ready" ? "ready" : "draft",
+    pptxPath: row.pptx_path,
+    downloadCount: row.download_count,
+  };
+}
+
+export function AiPptMaker() {
+  const { user, role, loading } = useAuth();
+  const queryClient = useQueryClient();
+  const generate = useServerFn(generateAiPresentation);
+  const listTests = useServerFn(listPptTests);
+  const getQuestions = useServerFn(getPptQuestions);
+  const [view, setView] = useState<View>("dashboard");
+  const [document, setDocument] = useState<AiPresentationDocument | null>(null);
+  const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [mode, setMode] = useState<CreationMode>("topic");
+  const [topic, setTopic] = useState("");
+  const [subject, setSubject] = useState("Physics");
+  const [classLevel, setClassLevel] = useState("Class 12th");
+  const [language, setLanguage] = useState<"English" | "Hindi">("English");
+  const [slideCount, setSlideCount] = useState(10);
+  const [difficulty, setDifficulty] = useState<"Beginner" | "Intermediate" | "Advanced">(
+    "Intermediate",
+  );
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [sourceText, setSourceText] = useState("");
+  const [testId, setTestId] = useState("");
+  const [testLanguage, setTestLanguage] = useState<"en" | "hi">("en");
+  const [generating, setGenerating] = useState(false);
+  const [generationStage, setGenerationStage] = useState(0);
+  const [generationDetail, setGenerationDetail] = useState("");
+  const [generationError, setGenerationError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [libraryBusy, setLibraryBusy] = useState("");
+
+  const presentations = useQuery({
+    queryKey: ["ai-presentations", user?.id],
+    enabled: role === "admin" && !!user,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("ai_presentations")
+        .select(selectColumns)
+        .order("updated_at", { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+  const tests = useQuery({
+    queryKey: ["ai-ppt-tests"],
+    enabled: role === "admin" && view === "create" && mode === "test",
+    queryFn: () => listTests(),
+  });
+
+  const rows = useMemo(() => presentations.data ?? [], [presentations.data]);
+  const filteredRows = useMemo(
+    () =>
+      rows.filter((row) => {
+        if (filter === "draft") return row.status === "draft";
+        if (filter === "downloaded") return row.download_count > 0;
+        if (filter === "recent")
+          return Date.now() - new Date(row.updated_at).getTime() < 7 * 24 * 60 * 60 * 1000;
+        return true;
+      }),
+    [rows, filter],
+  );
+
+  if (loading) return <div className="p-8 text-muted-foreground">Loading AI PPT Maker…</div>;
+  if (role !== "admin" || !user) return null;
+
+  async function persistDocument(value: AiPresentationDocument) {
+    if (!user) throw new Error("Please sign in as an admin.");
+    const payload = {
+      user_id: user.id,
+      title: value.title.trim(),
+      subject: value.subject.trim() || null,
+      class_level: value.classLevel.trim() || null,
+      language: value.language,
+      source_mode: value.sourceMode,
+      source_name: value.sourceName || null,
+      slides: JSON.parse(JSON.stringify(value.slides)) as NonNullable<Json>,
+      slide_count: value.slides.length,
+      status: value.status,
+      generation_status: "completed",
+      pptx_path: value.pptxPath || null,
+      download_count: value.downloadCount,
+      error_message: null,
+    };
+    const query = value.id
+      ? supabase.from("ai_presentations").update(payload).eq("id", value.id).eq("user_id", user.id)
+      : supabase.from("ai_presentations").insert(payload);
+    const { data, error } = await query.select("id").single();
+    if (error) throw error;
+    return { ...value, id: data.id };
+  }
+
+  async function saveCurrent() {
+    if (!document) return;
+    setSaving(true);
+    try {
+      const saved = await persistDocument(document);
+      setDocument(saved);
+      await presentations.refetch();
+      toast.success("Presentation saved");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save this presentation.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createPresentation() {
+    setGenerating(true);
+    setGenerationError("");
+    setGenerationDetail("");
+    setGenerationStage(0);
+    try {
+      let next: AiPresentationDocument;
+      if (mode === "test") {
+        if (!testId) throw new Error("Select an existing test.");
+        setGenerationDetail("Loading original questions and four options…");
+        const result = await getQuestions({ data: { testId, language: testLanguage } });
+        if (!result.questions.length)
+          throw new Error("This test has no four-option MCQs to export.");
+        setGenerationStage(1);
+        next = {
+          title: result.test.title,
+          subject: result.test.subject ?? "",
+          classLevel: "",
+          language: testLanguage === "hi" ? "Hindi" : "English",
+          sourceMode: "test",
+          sourceName: result.test.title,
+          slides: result.questions.map(questionToAiSlide),
+          status: "draft",
+          downloadCount: 0,
+        };
+      } else {
+        let text = sourceText.trim();
+        let sourceName = mode === "text" ? "Pasted notes" : "";
+        if (mode === "topic" && topic.trim().length < 2)
+          throw new Error("Enter a topic for your presentation.");
+        if (mode === "pdf") {
+          if (!pdfFile) throw new Error("Choose a PDF to upload.");
+          setGenerationDetail("Extracting readable text from your PDF…");
+          const extracted = await extractPdfForPresentation(pdfFile, (page, total) =>
+            setGenerationDetail(`Reading PDF page ${page} of ${total}…`),
+          );
+          text = extracted.text;
+          sourceName = pdfFile.name;
+          setGenerationDetail(
+            `${extracted.pages} PDF pages read. Important content is ready for the AI.`,
+          );
+        }
+        if (mode === "text" && text.length < 40)
+          throw new Error("Paste at least 40 characters of educational content.");
+        setGenerationStage(1);
+        const result = await generate({
+          data: {
+            mode,
+            topic: topic.trim(),
+            subject: subject.trim(),
+            classLevel: classLevel.trim(),
+            language,
+            slideCount,
+            difficulty,
+            sourceText: text,
+            sourceName,
+          },
+        });
+        setGenerationStage(2);
+        next = {
+          title: result.title,
+          subject: subject.trim(),
+          classLevel: classLevel.trim(),
+          language,
+          sourceMode: mode,
+          sourceName: sourceName || undefined,
+          slides: result.slides,
+          status: "draft",
+          downloadCount: 0,
+        };
+      }
+      setGenerationStage(3);
+      setGenerationDetail("Applying the red, blue and white widescreen theme…");
+      setGenerationStage(4);
+      const saved = await persistDocument(next);
+      setGenerationStage(5);
+      setDocument(saved);
+      setView("editor");
+      await presentations.refetch();
+      toast.success(`${saved.slides.length} slides generated and saved`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Presentation generation failed.";
+      setGenerationError(message);
+      toast.error(message);
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function downloadCurrent() {
+    if (!document || !user) return;
+    setDownloading(true);
+    try {
+      const saved = await persistDocument(document);
+      setDocument(saved);
+      const blob = await buildAiPpt(saved);
+      if (blob.size > 50 * 1024 * 1024)
+        throw new Error(
+          "This PowerPoint exceeds the 50 MB storage limit. Reduce image sizes and try again.",
+        );
+      const path = `${user.id}/${saved.id}.pptx`;
+      const { error: uploadError } = await supabase.storage
+        .from("ai-presentations")
+        .upload(path, blob, { contentType: PPTX_MIME, upsert: true });
+      if (uploadError) throw uploadError;
+      const downloadedAt = new Date().toISOString();
+      const { error: updateError } = await supabase
+        .from("ai_presentations")
+        .update({
+          pptx_path: path,
+          status: "ready",
+          download_count: saved.downloadCount + 1,
+          downloaded_at: downloadedAt,
+        })
+        .eq("id", saved.id!)
+        .eq("user_id", user.id);
+      if (updateError) throw updateError;
+      setDocument({
+        ...saved,
+        pptxPath: path,
+        status: "ready",
+        downloadCount: saved.downloadCount + 1,
+      });
+      downloadAiPresentation(blob, saved.title);
+      await presentations.refetch();
+      toast.success("Editable PowerPoint downloaded and saved privately");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "PowerPoint download failed.");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function openRow(row: PresentationRow) {
+    setDocument(rowToDocument(row));
+    setView("editor");
+  }
+
+  async function downloadRow(row: PresentationRow) {
+    if (!user) return;
+    setLibraryBusy(row.id);
+    try {
+      if (!row.pptx_path) {
+        await openRow(row);
+        toast.message("Open Download PPTX to generate the latest editable file.");
+        return;
+      }
+      const { data, error } = await supabase.storage
+        .from("ai-presentations")
+        .createSignedUrl(row.pptx_path, 60);
+      if (error || !data?.signedUrl)
+        throw error ?? new Error("Could not create a private download link.");
+      const response = await fetch(data.signedUrl);
+      if (!response.ok)
+        throw new Error(
+          "The saved PowerPoint could not be downloaded. Generate it again from the editor.",
+        );
+      const bytes = await response.arrayBuffer();
+      downloadPpt(
+        new Blob([bytes], { type: PPTX_MIME }),
+        `AdityaExamHub_AI_PPT_${row.title.replace(/[^\p{L}\p{N}]+/gu, "_")}.pptx`,
+      );
+      const { error: updateError } = await supabase
+        .from("ai_presentations")
+        .update({
+          download_count: row.download_count + 1,
+          downloaded_at: new Date().toISOString(),
+          status: "ready",
+        })
+        .eq("id", row.id)
+        .eq("user_id", user.id);
+      if (updateError) throw updateError;
+      await presentations.refetch();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Download failed.");
+    } finally {
+      setLibraryBusy("");
+    }
+  }
+
+  async function deleteRow(row: PresentationRow) {
+    if (!user || !window.confirm(`Delete “${row.title}”? This also removes its saved PowerPoint.`))
+      return;
+    setLibraryBusy(row.id);
+    try {
+      if (row.pptx_path) {
+        const { error } = await supabase.storage.from("ai-presentations").remove([row.pptx_path]);
+        if (error) throw error;
+      }
+      const { error } = await supabase
+        .from("ai_presentations")
+        .delete()
+        .eq("id", row.id)
+        .eq("user_id", user.id);
+      if (error) throw error;
+      await presentations.refetch();
+      toast.success("Presentation deleted");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete this presentation.");
+    } finally {
+      setLibraryBusy("");
+    }
+  }
+
+  if (view === "editor" && document)
+    return (
+      <div className="p-4 sm:p-6 lg:p-8">
+        <AiPptEditor
+          value={document}
+          onChange={setDocument}
+          onBack={() => {
+            setView("dashboard");
+            void presentations.refetch();
+          }}
+          onSave={saveCurrent}
+          onDownload={downloadCurrent}
+          saving={saving}
+          downloading={downloading}
+        />
+      </div>
+    );
+
+  return (
+    <div className="min-h-full bg-surface">
+      <section className="relative overflow-hidden border-b border-border bg-primary text-primary-foreground">
+        <div className="absolute -right-20 -top-24 size-72 rounded-full border-[38px] border-primary-foreground/10" />
+        <div className="absolute right-24 -bottom-28 size-56 rounded-full bg-secondary/30 blur-2xl" />
+        <div className="relative max-w-7xl mx-auto px-5 py-9 sm:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-5">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-primary-foreground/75">
+                <WandSparkles className="size-4" />
+                Admin creative studio
+              </div>
+              <h1 className="mt-2 text-3xl sm:text-4xl font-extrabold tracking-tight">
+                AI PPT MAKER
+              </h1>
+              <p className="mt-2 max-w-2xl text-sm sm:text-base text-primary-foreground/80">
+                Turn a topic, PDF, notes or existing test into an editable, beautifully designed
+                classroom presentation.
+              </p>
+            </div>
+            {view === "create" ? (
+              <Button variant="secondary" onClick={() => setView("dashboard")}>
+                Back to dashboard
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                size="lg"
+                onClick={() => {
+                  setView("create");
+                  setGenerationError("");
+                  setGenerationStage(0);
+                }}
+              >
+                <Plus className="size-5" />
+                Create New PPT
+              </Button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {view === "create" ? (
+        <main className="max-w-5xl mx-auto p-5 sm:p-8 space-y-6">
+          <div>
+            <h2 className="text-2xl font-bold">Create a new presentation</h2>
+            <p className="text-sm text-muted-foreground mt-1">
+              Choose a source. You can edit every slide before downloading.
+            </p>
+          </div>
+          <Tabs
+            value={mode}
+            onValueChange={(value) => {
+              setMode(value as CreationMode);
+              setGenerationError("");
+            }}
+          >
+            <TabsList className="grid grid-cols-2 md:grid-cols-4 h-auto gap-2 bg-transparent p-0">
+              <TabsTrigger
+                value="topic"
+                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
+              >
+                <Sparkles className="size-4" />
+                Topic to PPT
+              </TabsTrigger>
+              <TabsTrigger
+                value="pdf"
+                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
+              >
+                <Upload className="size-4" />
+                PDF to PPT
+              </TabsTrigger>
+              <TabsTrigger
+                value="text"
+                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
+              >
+                <FileText className="size-4" />
+                Text to PPT
+              </TabsTrigger>
+              <TabsTrigger
+                value="test"
+                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
+              >
+                <GraduationCap className="size-4" />
+                Test to PPT
+              </TabsTrigger>
+            </TabsList>
+            <div className="mt-5 rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-sm">
+              <TabsContent value="topic" className="mt-0 space-y-2">
+                <Label htmlFor="ai-topic">Topic</Label>
+                <Input
+                  id="ai-topic"
+                  placeholder="e.g. Coulomb’s Law and Electric Field"
+                  value={topic}
+                  maxLength={300}
+                  onChange={(event) => setTopic(event.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  AI creates a logical outline, teaching points, relevant formulas, examples and
+                  diagrams.
+                </p>
+              </TabsContent>
+              <TabsContent value="pdf" className="mt-0 space-y-3">
+                <Label htmlFor="ai-pdf">Upload PDF</Label>
+                <label
+                  htmlFor="ai-pdf"
+                  className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-primary/40 bg-primary/5 px-5 py-8 text-center hover:bg-primary/10"
+                >
+                  <Upload className="size-7 text-primary" />
+                  <span className="mt-2 font-medium">
+                    {pdfFile ? pdfFile.name : "Choose a text-based PDF"}
+                  </span>
+                  <span className="mt-1 text-xs text-muted-foreground">
+                    PDF · up to 25 MB · up to 80 pages
+                  </span>
+                </label>
+                <input
+                  id="ai-pdf"
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(event) => setPdfFile(event.target.files?.[0] ?? null)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Text is extracted in your browser. AI organizes only source-supported facts and
+                  terminology into slides.
+                </p>
+              </TabsContent>
+              <TabsContent value="text" className="mt-0 space-y-2">
+                <Label htmlFor="ai-notes">Paste notes or educational content</Label>
+                <Textarea
+                  id="ai-notes"
+                  className="min-h-52"
+                  placeholder="Paste chapter notes, definitions, formulas and examples…"
+                  value={sourceText}
+                  maxLength={120000}
+                  onChange={(event) => setSourceText(event.target.value)}
+                />
+                <p className="text-xs text-muted-foreground text-right">
+                  {sourceText.length.toLocaleString()} / 120,000 characters
+                </p>
+              </TabsContent>
+              <TabsContent value="test" className="mt-0 space-y-4">
+                <div className="space-y-2">
+                  <Label>Select existing test</Label>
+                  <Select value={testId} onValueChange={setTestId}>
+                    <SelectTrigger aria-label="Select existing test">
+                      <SelectValue
+                        placeholder={tests.isLoading ? "Loading tests…" : "Choose a test"}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {tests.data?.map((test) => (
+                        <SelectItem key={test.id} value={test.id}>
+                          {test.title}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Question language</Label>
+                  <Select
+                    value={testLanguage}
+                    onValueChange={(value) => setTestLanguage(value === "hi" ? "hi" : "en")}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="en">English</SelectItem>
+                      <SelectItem value="hi">Hindi (English if unavailable)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
+                  One original question per slide with exactly four options. Correct answers,
+                  explanations and answer keys are never read or included.
+                </div>
+              </TabsContent>
+              {mode !== "test" && (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 mt-5 pt-5 border-t border-border">
+                  <div className="space-y-2">
+                    <Label htmlFor="ai-subject">Subject</Label>
+                    <Input
+                      id="ai-subject"
+                      value={subject}
+                      maxLength={100}
+                      onChange={(event) => setSubject(event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="ai-class">Class / level</Label>
+                    <Input
+                      id="ai-class"
+                      value={classLevel}
+                      maxLength={100}
+                      onChange={(event) => setClassLevel(event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Language</Label>
+                    <Select
+                      value={language}
+                      onValueChange={(value) =>
+                        setLanguage(value === "Hindi" ? "Hindi" : "English")
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="English">English</SelectItem>
+                        <SelectItem value="Hindi">Hindi</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="ai-count">Number of slides</Label>
+                    <Input
+                      id="ai-count"
+                      type="number"
+                      min={3}
+                      max={30}
+                      value={slideCount}
+                      onChange={(event) =>
+                        setSlideCount(Math.max(3, Math.min(30, Number(event.target.value) || 3)))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Difficulty level</Label>
+                    <Select
+                      value={difficulty}
+                      onValueChange={(value) => setDifficulty(value as typeof difficulty)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Beginner">Beginner</SelectItem>
+                        <SelectItem value="Intermediate">Intermediate</SelectItem>
+                        <SelectItem value="Advanced">Advanced</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
+            </div>
+          </Tabs>
+          {(generating || generationStage > 0) && (
+            <div className="rounded-2xl border border-border bg-card p-5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                {progressLabels.map((label, index) => (
+                  <div
+                    key={label}
+                    className={`flex items-center gap-2 text-sm ${index < generationStage ? "text-success" : index === generationStage ? "font-semibold text-primary" : "text-muted-foreground"}`}
+                  >
+                    {index < generationStage ? (
+                      <Check className="size-4" />
+                    ) : index === generationStage && generating ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <span className="grid size-4 place-items-center rounded-full border border-current text-[9px]">
+                        {index + 1}
+                      </span>
+                    )}
+                    {label}
+                  </div>
+                ))}
+              </div>
+              {generationDetail && (
+                <p className="mt-4 text-sm text-muted-foreground">{generationDetail}</p>
+              )}
+            </div>
+          )}
+          {generationError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
+            >
+              {generationError}
+              <p className="mt-1 text-muted-foreground">
+                Your topic, PDF selection and notes are preserved.
+              </p>
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button
+              size="lg"
+              disabled={generating || (mode === "test" && tests.isLoading)}
+              onClick={() => void createPresentation()}
+            >
+              {generating ? (
+                <Loader2 className="size-5 animate-spin" />
+              ) : (
+                <Sparkles className="size-5" />
+              )}
+              {generating
+                ? "Generating presentation…"
+                : mode === "test"
+                  ? "Create answer-free Test PPT"
+                  : "Generate with AI"}
+            </Button>
+          </div>
+        </main>
+      ) : (
+        <main className="max-w-7xl mx-auto p-5 sm:p-8 space-y-7">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <DashboardStat
+              label="My Presentations"
+              value={rows.length}
+              icon={Files}
+              active={filter === "all"}
+              onClick={() => setFilter("all")}
+            />
+            <DashboardStat
+              label="Recent PPTs"
+              value={
+                rows.filter((row) => Date.now() - new Date(row.updated_at).getTime() < 7 * 86400000)
+                  .length
+              }
+              icon={Clock3}
+              active={filter === "recent"}
+              onClick={() => setFilter("recent")}
+            />
+            <DashboardStat
+              label="Draft Presentations"
+              value={rows.filter((row) => row.status === "draft").length}
+              icon={Layers3}
+              active={filter === "draft"}
+              onClick={() => setFilter("draft")}
+            />
+            <DashboardStat
+              label="Downloaded Presentations"
+              value={rows.filter((row) => row.download_count > 0).length}
+              icon={Download}
+              active={filter === "downloaded"}
+              onClick={() => setFilter("downloaded")}
+            />
+          </div>
+          <section className="rounded-2xl border border-border bg-card overflow-hidden shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-5 border-b border-border">
+              <div>
+                <h2 className="text-lg font-bold">
+                  {filter === "all"
+                    ? "My Presentations"
+                    : filter === "recent"
+                      ? "Recent PPTs"
+                      : filter === "draft"
+                        ? "Draft Presentations"
+                        : "Downloaded Presentations"}
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Private to your admin account · reopen, edit or download anytime
+                </p>
+              </div>
+              <Button onClick={() => setView("create")}>
+                <Plus className="size-4" />
+                Create New PPT
+              </Button>
+            </div>
+            {presentations.isLoading ? (
+              <div className="p-10 text-center text-muted-foreground">
+                <Loader2 className="size-5 animate-spin inline mr-2" />
+                Loading your library…
+              </div>
+            ) : presentations.error ? (
+              <div className="p-8 text-destructive">{presentations.error.message}</div>
+            ) : filteredRows.length === 0 ? (
+              <div className="p-12 text-center">
+                <Presentation className="size-10 mx-auto text-muted-foreground" />
+                <h3 className="mt-3 font-semibold">No presentations here yet</h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Create a deck from a topic, PDF, notes or an existing test.
+                </p>
+                <Button className="mt-4" onClick={() => setView("create")}>
+                  Create your first PPT
+                </Button>
+              </div>
+            ) : (
+              <div className="divide-y divide-border">
+                {filteredRows.map((row) => (
+                  <article
+                    key={row.id}
+                    className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:p-5"
+                  >
+                    <div className="flex gap-3 min-w-0">
+                      <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
+                        <Presentation className="size-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-semibold truncate">{row.title}</h3>
+                          <Badge variant={row.status === "ready" ? "secondary" : "outline"}>
+                            {row.status}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          {[row.subject, row.class_level, row.language]
+                            .filter(Boolean)
+                            .join(" · ") || "General presentation"}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {row.slide_count} slides · {row.source_mode.toUpperCase()} · Updated{" "}
+                          {new Date(row.updated_at).toLocaleDateString()}{" "}
+                          {row.download_count
+                            ? `· ${row.download_count} download${row.download_count === 1 ? "" : "s"}`
+                            : ""}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 sm:justify-end">
+                      <Button variant="outline" size="sm" onClick={() => void openRow(row)}>
+                        <BookOpen className="size-4" />
+                        Open & edit
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={libraryBusy === row.id}
+                        onClick={() => void downloadRow(row)}
+                      >
+                        {libraryBusy === row.id ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <Download className="size-4" />
+                        )}
+                        Download
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Delete ${row.title}`}
+                        disabled={libraryBusy === row.id}
+                        onClick={() => void deleteRow(row)}
+                      >
+                        <Trash2 className="size-4 text-destructive" />
+                      </Button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </main>
+      )}
+    </div>
+  );
+}
+
+function DashboardStat({
+  label,
+  value,
+  icon: Icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: number;
+  icon: typeof Files;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-2xl border bg-card p-4 text-left shadow-sm transition-colors ${active ? "border-primary ring-1 ring-primary/20" : "border-border hover:border-primary/40"}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs sm:text-sm text-muted-foreground">{label}</span>
+        <Icon className="size-4 text-primary" />
+      </div>
+      <p className="mt-2 text-2xl sm:text-3xl font-extrabold">{value}</p>
+    </button>
+  );
+}
