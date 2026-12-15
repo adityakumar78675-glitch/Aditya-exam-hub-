@@ -9,6 +9,7 @@ import {
 } from "./ai-ppt-customization";
 import { correctScientific } from "./sci-symbols";
 import { PPT_HEIGHT, PPT_WIDTH, type PptQuestion } from "./mcq-ppt-model";
+import type { SourceData } from "./ai-ppt-source";
 
 export const AI_PPT_WIDTH = PPT_WIDTH;
 export const AI_PPT_HEIGHT = PPT_HEIGHT;
@@ -45,6 +46,11 @@ export type AiSlide = {
   customization?: SlideCustomization;
   questionNumber?: number;
   options?: string[];
+  /** Source pages (or original slide numbers) this slide was built from. */
+  sourcePages?: number[];
+  /** "ai" marks explanation content added by AI, kept apart from source content. */
+  origin?: "source" | "ai";
+  reviewed?: boolean;
 };
 
 export type AiPresentationDocument = {
@@ -60,6 +66,7 @@ export type AiPresentationDocument = {
   status: "draft" | "ready";
   pptxPath?: string | null;
   downloadCount: number;
+  source?: SourceData;
 };
 
 export function createSlideId() {

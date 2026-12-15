@@ -1,10 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
-import { GatewayError, streamResponse, generateImageStream } from "@lovable.dev/ai-gateway";
+import { generateImageStream } from "@lovable.dev/ai-gateway";
 import { z } from "zod";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import type { Database } from "@/integrations/supabase/types";
-import { requirePptAdmin } from "./mcq-ppt-model";
+import {
+  handleAiFailure,
+  readStructuredStream,
+  slideJsonSchema,
+  verifyAdmin,
+} from "./ai-ppt-ai.server";
 import {
   AI_PPT_BATCH_SIZE,
   aiSlideLayouts,
@@ -35,6 +38,7 @@ const generationInput = z
     difficulty: z.enum(["Beginner", "Intermediate", "Advanced"]),
     sourceText: z.string().max(MAX_SOURCE_CHARACTERS).default(""),
     sourceName: z.string().trim().max(240).default(""),
+    instructions: z.string().trim().max(3000).default(""),
     customization: customizationSchema.default({}),
   })
   .refine(
@@ -50,7 +54,8 @@ const regenerationInput = z.object({
   classLevel: z.string().trim().max(100),
   language: z.enum(["English", "Hindi", "Hinglish"]),
   sourceMode: z.enum(["topic", "pdf", "text"]),
-  instruction: z.string().trim().max(500).default(""),
+  instruction: z.string().trim().max(2000).default(""),
+  allowRestructure: z.boolean().default(false),
   customization: customizationSchema.default({}),
   slide: z.object({
     title: z.string().trim().min(1).max(1200),
@@ -69,60 +74,6 @@ const regenerationInput = z.object({
     diagram: z.array(z.string().max(100)).max(5),
   }),
 });
-
-const slideJsonSchema = {
-  type: "object",
-  properties: {
-    title: { type: "string" },
-    bullets: { type: "array", items: { type: "string" }, maxItems: 6 },
-    layout: { type: "string", enum: aiSlideLayouts },
-    slideType: { type: "string", enum: slideTypes },
-    subtitle: { type: "string" },
-    blocks: {
-      type: "array",
-      maxItems: 8,
-      items: {
-        type: "object",
-        properties: {
-          element: { type: "string", enum: contentElements },
-          text: { type: "string" },
-        },
-        required: ["element", "text"],
-        additionalProperties: false,
-      },
-    },
-    table: {
-      type: "array",
-      maxItems: 6,
-      items: { type: "array", maxItems: 4, items: { type: "string" } },
-    },
-    options: { type: "array", maxItems: 4, items: { type: "string" } },
-    imagePrompt: { type: "string" },
-    diagram: { type: "array", items: { type: "string" }, maxItems: 5 },
-  },
-  required: [
-    "title",
-    "bullets",
-    "layout",
-    "diagram",
-    "slideType",
-    "subtitle",
-    "blocks",
-    "table",
-    "options",
-    "imagePrompt",
-  ],
-  additionalProperties: false,
-} as const;
-
-async function verifyAdmin(context: { userId: string; supabase: SupabaseClient<Database> }) {
-  const { data: allowed, error } = await context.supabase.rpc("has_role", {
-    _user_id: context.userId,
-    _role: "admin",
-  });
-  if (error) throw new Error(error.message);
-  requirePptAdmin(allowed);
-}
 
 function buildGenerationPrompt(data: z.infer<typeof generationInput>) {
   const sourceRule =
@@ -143,48 +94,9 @@ ${customizationPrompt(data.customization, data.subject)}
 Respect exactly ${data.totalSlides} slides without filler. If the source is limited, divide supported content into distinct concise concepts; never invent facts.
 ${data.customization.mcqMode ? `Optional MCQ slides INCLUDED in total count: ${data.customization.questionTitle ? "first slide is a question title cover;" : ""} ${data.customization.chapterIntro ? "opening chapter introduction;" : ""} ${data.customization.thankYou ? "last slide is a thank-you conclusion;" : ""} all other slides must be MCQs.` : ""}
 Do not include answer keys, speaker notes, hidden content, branding, logos, social handles, or explanations of your process.
+${data.instructions ? `ADMIN INSTRUCTIONS (follow these over default preferences, unless they conflict with the exact slide count, the JSON schema, source accuracy or the no-answer rule):\n${data.instructions}` : ""}
 
 ${source}`;
-}
-
-async function readStructuredStream(
-  payload: Parameters<typeof streamResponse<"openai/gpt-6.1-sol">>[0],
-) {
-  const stream = await streamResponse(payload);
-  let output = "";
-  let refusal = "";
-  let completed = false;
-  for await (const event of stream) {
-    if (event.type === "response.output_text.delta") output += event.delta;
-    else if (event.type === "response.refusal.delta") refusal += event.delta;
-    else if (event.type === "response.completed") completed = true;
-  }
-  if (refusal)
-    throw new Error("The AI declined this request. Change the topic or source and try again.");
-  if (!completed || !output.trim())
-    throw new Error("The AI returned an incomplete presentation. Please try again.");
-  return JSON.parse(output) as unknown;
-}
-
-function handleAiFailure(error: unknown): never {
-  if (error instanceof GatewayError) {
-    console.error("AI PPT Gateway error", {
-      code: error.code,
-      httpStatus: error.httpStatus,
-      outcome: error.outcome,
-      ids: error.ids,
-    });
-    if (error.httpStatus === 402)
-      throw new Error("AI credits need attention before generating more presentations.");
-    if (error.httpStatus === 429)
-      throw new Error("The AI is busy right now. Please wait a moment and try again.");
-    if (error.httpStatus === 403)
-      throw new Error("AI presentation generation is not currently permitted for this workspace.");
-    throw new Error(
-      "The AI service could not generate the presentation. Your input is preserved; please try again.",
-    );
-  }
-  throw error;
 }
 
 export const generateAiPresentation = createServerFn({ method: "POST" })
@@ -259,9 +171,9 @@ export const regenerateAiPresentationSlide = createServerFn({ method: "POST" })
 ${data.sourceMode === "topic" ? "You may improve the explanation with accurate relevant facts." : "Do not introduce facts that are not already supported by the current slide content."}
 Admin instruction: ${data.instruction || "Improve clarity and visual organization without changing the meaning."}
 Current slide JSON: ${JSON.stringify(data.slide)}
-Keep the selected slide type and layout. Return structured content blocks, empty bullets, supported table cells and concise diagram labels only where useful.
+${data.allowRestructure ? "Choose the slide type and layout that best satisfy the admin instruction (for example a Table Slide or Comparison Slide with table cells, or a Diagram Explanation Slide with diagram labels)." : "Keep the selected slide type and layout."} Return structured content blocks, empty bullets, supported table cells and concise diagram labels only where useful.
 ${customizationPrompt(data.customization, data.subject)}
-${data.slide.layout === "mcq" ? "Return exactly four options and the question ONLY, no answer/explanation. Empty blocks, diagram and table." : "Preserve the slide type and layout unless the instruction explicitly asks otherwise."}`,
+${data.slide.layout === "mcq" ? "Return exactly four options and the question ONLY, no answer/explanation. Empty blocks, diagram and table." : data.allowRestructure ? "Do not drop facts that are on the current slide." : "Preserve the slide type and layout unless the instruction explicitly asks otherwise."}`,
         max_output_tokens: 4000,
         text: {
           format: {

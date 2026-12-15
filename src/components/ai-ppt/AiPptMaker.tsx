@@ -1,8 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   BookOpen,
+  BookText,
+  MessagesSquare,
+  MonitorPlay,
+  Lightbulb,
+  School,
   Check,
   Clock3,
   Download,
@@ -24,7 +29,35 @@ import type { Database, Json } from "@/integrations/supabase/types";
 import { useAuth } from "@/lib/auth";
 import { generateAiPresentation, generateAiSlideImage } from "@/lib/ai-ppt.functions";
 import { getPptQuestions, listPptTests } from "@/lib/mcq-ppt.functions";
-import { extractPdfForPresentation } from "@/lib/ai-ppt-pdf";
+import {
+  extractSourcePageWithAi,
+  generateDocumentSlides,
+  planPresentationChanges,
+} from "@/lib/ai-ppt-doc.functions";
+import { readPdfSource, readPptxSource, sourceKind } from "@/lib/ai-ppt-ingest";
+import { buildAiPdf, downloadAiPdf } from "@/lib/ai-ppt-pdf-export";
+import {
+  AI_EXPLANATION_LABEL,
+  applyDesignPatch,
+  emptySourceData,
+  explanationLevels,
+  faithfulElements,
+  parseSourceData,
+  planSourceGroups,
+  reviewPresentation,
+  type AssistantMessage,
+  type AssistantPlan,
+  type ExplanationLevel,
+  type PreservationMode,
+  type SourcePage,
+} from "@/lib/ai-ppt-source";
+import {
+  CreateChat,
+  DocumentOptions,
+  PreferencePanel,
+  SourceFilePicker,
+  type DocumentSettings,
+} from "./AiPptSourceOptions";
 import { buildAiPpt, downloadAiPresentation } from "@/lib/ai-ppt";
 import { downloadPpt, PPTX_MIME } from "@/lib/mcq-ppt";
 import {
@@ -58,10 +91,95 @@ import {
 import { emptyAiSlide } from "@/lib/ai-ppt-model";
 import { AiPptEditor } from "./AiPptEditor";
 
-type PresentationRow = Database["public"]["Tables"]["ai_presentations"]["Row"];
+type PresentationRow = Omit<
+  Database["public"]["Tables"]["ai_presentations"]["Row"],
+  "source_data"
+>;
 type View = "dashboard" | "create" | "editor";
 type LibraryFilter = "all" | "recent" | "draft" | "downloaded";
-type CreationMode = "topic" | "pdf" | "text" | "test";
+type CreationMode =
+  | "topic"
+  | "pdf"
+  | "pptx"
+  | "book"
+  | "class"
+  | "chat"
+  | "explain"
+  | "text"
+  | "test";
+const documentModes: CreationMode[] = ["pdf", "pptx", "book", "class"];
+const optionalFileModes: CreationMode[] = ["chat", "explain"];
+const modeTabs: { value: CreationMode; label: string; icon: typeof Files }[] = [
+  { value: "topic", label: "Topic to PPT", icon: Sparkles },
+  { value: "pdf", label: "PDF to PPT", icon: Upload },
+  { value: "pptx", label: "Existing PPT to New PPT", icon: MonitorPlay },
+  { value: "book", label: "Book PDF to PPT", icon: BookText },
+  { value: "class", label: "Class Presentation to PPT", icon: School },
+  { value: "chat", label: "AI Chat to PPT", icon: MessagesSquare },
+  { value: "explain", label: "Detailed Explanation PPT", icon: Lightbulb },
+  { value: "text", label: "Text to PPT", icon: FileText },
+  { value: "test", label: "Test to PPT", icon: GraduationCap },
+];
+const fileAccept: Partial<Record<CreationMode, string>> = {
+  pdf: "application/pdf,.pdf",
+  book: "application/pdf,.pdf",
+  pptx: ".pptx",
+  class: "application/pdf,.pdf,.pptx",
+  chat: "application/pdf,.pdf,.pptx",
+  explain: "application/pdf,.pdf,.pptx",
+};
+const fileTitle: Partial<Record<CreationMode, string>> = {
+  pdf: "Choose a PDF",
+  book: "Choose a book PDF",
+  pptx: "Choose an existing PowerPoint (.pptx)",
+  class: "Choose a class presentation (PDF or PPTX)",
+  chat: "Attach a PDF or PowerPoint (optional)",
+  explain: "Attach a PDF or PowerPoint to explain (optional)",
+};
+const modeHelp: Partial<Record<CreationMode, string>> = {
+  pdf: "Pages are read one by one. Pages without digital text are read with AI text recognition. The original stays in your private storage for comparison.",
+  book: "For books and long notes. Long documents are converted section by section, in order.",
+  pptx: "Slide titles, text, bullet levels, tables, equations and pictures are extracted as real content and redesigned as editable slides — never as screenshots. Pen ink is not treated as slide text.",
+  class:
+    "For classroom slides or annotated PDFs. By default only the original printed/digital content is used and teacher pen marks are ignored.",
+  chat: "Describe what you want in your own words. Attaching a document is optional.",
+  explain: "Creates a teaching deck that explains the topic or document slide by slide.",
+};
+const modeDefaults: Partial<Record<CreationMode, Partial<DocumentSettings>>> = {
+  pdf: { preservation: "smart", autoCount: false },
+  book: { preservation: "smart", autoCount: false },
+  pptx: { preservation: "faithful", autoCount: true },
+  class: { preservation: "faithful", autoCount: true, annotationMode: "printed" },
+  explain: { preservation: "explain", autoCount: true },
+  chat: { preservation: "smart", autoCount: false },
+};
+const documentProgressLabels = [
+  "Uploading Document",
+  "Reading Pages",
+  "Extracting Content",
+  "Detecting Handwriting",
+  "Organizing Topics",
+  "Generating Slides",
+  "Applying Design",
+  "Checking Accuracy",
+  "Preparing PPTX",
+  "Completed",
+];
+const emptyPlanContext = {
+  title: "",
+  subject: "",
+  classLevel: "",
+  language: "",
+  sourceName: "",
+  sourceExcerpt: "",
+  totalSlides: 0,
+  currentSlide: 0,
+  selectedSlides: [],
+  outline: [],
+  template: "",
+  background: "",
+};
+type DocumentResult = Awaited<ReturnType<typeof generateDocumentSlides>>;
 
 const progressLabels = [
   "Understanding content",
@@ -72,7 +190,7 @@ const progressLabels = [
   "Completed",
 ];
 const selectColumns =
-  "id,user_id,title,subject,class_level,language,source_mode,source_name,slides,slide_count,status,generation_status,pptx_path,download_count,downloaded_at,error_message,created_at,updated_at" as const;
+  "id,user_id,title,subject,class_level,language,source_mode,source_name,source_path,slides,slide_count,status,generation_status,pptx_path,download_count,downloaded_at,error_message,created_at,updated_at" as const;
 
 function rowToDocument(row: PresentationRow): AiPresentationDocument {
   return {
@@ -127,7 +245,32 @@ export function AiPptMaker() {
   const [difficulty, setDifficulty] = useState<"Beginner" | "Intermediate" | "Advanced">(
     "Intermediate",
   );
-  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const planChanges = useServerFn(planPresentationChanges);
+  const ocrPage = useServerFn(extractSourcePageWithAi);
+  const generateDocument = useServerFn(generateDocumentSlides);
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [documentSettings, setDocumentSettings] = useState<DocumentSettings>({
+    annotationMode: "printed",
+    preservation: "smart",
+    explanationLevel: "Medium",
+    rightsConfirmed: false,
+    autoCount: false,
+    deepScan: false,
+  });
+  const [instructions, setInstructions] = useState("");
+  const [createChat, setCreateChat] = useState<AssistantMessage[]>([]);
+  const [chatPlan, setChatPlan] = useState<AssistantPlan | null>(null);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [documentProgress, setDocumentProgress] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("");
+  const dirty = useRef(false);
+  const resume = useRef<{
+    key: string;
+    path: string;
+    pages: Map<number, SourcePage>;
+    runKey: string;
+    results: NonNullable<DocumentResult>[];
+  }>({ key: "", path: "", pages: new Map(), runKey: "", results: [] });
   const [sourceText, setSourceText] = useState("");
   const [testId, setTestId] = useState("");
   const [testLanguage, setTestLanguage] = useState<"en" | "hi">("en");
@@ -171,6 +314,23 @@ export function AiPptMaker() {
     [rows, filter],
   );
 
+  // Automatic draft saving: every editor change is stored a moment after the admin stops.
+  useEffect(() => {
+    if (view !== "editor" || !document?.id || !dirty.current) return;
+    const timer = setTimeout(() => {
+      dirty.current = false;
+      setSaveStatus("Saving draft…");
+      persistDocument(document)
+        .then(() => setSaveStatus("Draft saved automatically"))
+        .catch(() => {
+          dirty.current = true;
+          setSaveStatus("Autosave failed — press Save");
+        });
+    }, 2500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [document, view]);
+
   if (loading) return <div className="p-8 text-muted-foreground">Loading AI PPT Maker…</div>;
   if (role !== "admin" || !user) return null;
 
@@ -198,6 +358,10 @@ export function AiPptMaker() {
       pptx_path: value.pptxPath || null,
       download_count: value.downloadCount,
       error_message: null,
+      source_path: value.source?.path || null,
+      source_data: (value.source
+        ? JSON.parse(JSON.stringify(value.source))
+        : null) as Json,
     };
     const query = value.id
       ? supabase.from("ai_presentations").update(payload).eq("id", value.id).eq("user_id", user.id)
@@ -222,17 +386,48 @@ export function AiPptMaker() {
     }
   }
 
+  async function sendCreateChat(text: string) {
+    const messages = [...createChat, { role: "user" as const, text }];
+    setCreateChat(messages);
+    setChatBusy(true);
+    try {
+      const result = await planChanges({
+        data: {
+          context: "create",
+          messages: messages.slice(-16),
+          presentation: {
+            ...emptyPlanContext,
+            sourceName: sourceFile?.name.slice(0, 240) ?? "",
+            template: customization.template,
+            background: customization.background,
+          },
+        },
+      });
+      setChatPlan(result);
+      setCreateChat([...messages, { role: "assistant", text: result.reply }]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The assistant is unavailable.";
+      setCreateChat([...messages, { role: "assistant", text: message }]);
+      toast.error(message);
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
   async function createPresentation() {
     setGenerating(true);
     setGenerationError("");
     setGenerationDetail("");
     setGenerationStage(0);
+    const usesDocument = documentModes.includes(mode) || (!!sourceFile && optionalFileModes.includes(mode));
+    setDocumentProgress(usesDocument);
     try {
       validateCustomization({
         ...customization,
         mcqMode: mode === "test" || customization.mcqMode,
       });
       let next: AiPresentationDocument;
+      let settings = customization;
       if (mode === "test") {
         if (!testId) throw new Error("Select an existing test.");
         setGenerationDetail("Loading original questions and four options…");
@@ -256,63 +451,296 @@ export function AiPptMaker() {
           downloadCount: 0,
         };
       } else {
-        const requestedSlides = parseAiSlideCount(slideCount);
-        let text = sourceText.trim();
-        let sourceName = mode === "text" ? "Pasted notes" : "";
-        if (mode === "topic" && topic.trim().length < 2)
-          throw new Error("Enter a topic for your presentation.");
-        if (mode === "pdf") {
-          if (!pdfFile) throw new Error("Choose a PDF to upload.");
-          setGenerationDetail("Extracting readable text from your PDF…");
-          const extracted = await extractPdfForPresentation(pdfFile, (page, total) =>
-            setGenerationDetail(`Reading PDF page ${page} of ${total}…`),
-          );
-          text = extracted.text;
-          sourceName = pdfFile.name;
-          setGenerationDetail(
-            `${extracted.pages} PDF pages read. Important content is ready for the AI.`,
-          );
-        }
-        if (mode === "text" && text.length < 40)
-          throw new Error("Paste at least 40 characters of educational content.");
-        setGenerationStage(1);
-        const result = await generateAiPresentationBatches(
-          requestedSlides,
-          (batch) =>
-            generate({
+        // 1. Admin preferences: free-text instructions (or the creation chat) override the form.
+        let effTopic = topic.trim();
+        let effSubject = subject.trim();
+        let effClass = classLevel.trim();
+        let effLanguage = language;
+        let effCount = slideCount;
+        let effPreservation: PreservationMode =
+          mode === "explain" ? "explain" : documentSettings.preservation;
+        let extraInstruction = "";
+        let auto = usesDocument && documentSettings.autoCount;
+        let plan: AssistantPlan | null = null;
+        if (mode === "chat") {
+          if (!chatPlan?.brief.ready)
+            throw new Error("Chat with the assistant first so it knows what to create.");
+          plan = chatPlan;
+        } else if (instructions.trim()) {
+          setGenerationDetail("Reading your instructions…");
+          try {
+            plan = await planChanges({
               data: {
-                mode,
-                topic: topic.trim(),
-                subject: subject.trim(),
-                classLevel: classLevel.trim(),
-                language,
-                ...batch,
-                difficulty,
-                sourceText: text,
-                sourceName,
-                customization,
+                context: "create",
+                messages: [{ role: "user", text: instructions.trim() }],
+                presentation: {
+                  ...emptyPlanContext,
+                  sourceName: sourceFile?.name.slice(0, 240) ?? "",
+                  template: customization.template,
+                  background: customization.background,
+                },
               },
-            }),
-          (completed, total) => {
-            setGenerationStage(2);
-            setGenerationDetail(
-              `${completed} of ${total} slides generated${completed < total ? ` · Creating slides ${completed + 1}–${Math.min(completed + AI_PPT_BATCH_SIZE, total)}…` : "."}`,
+            });
+          } catch {
+            toast.message(
+              "Your instructions will still guide the content, but design preferences in them could not be applied automatically.",
             );
-          },
-        );
-        setGenerationStage(2);
-        next = {
-          title: result.title,
-          subject: subject.trim(),
-          classLevel: classLevel.trim(),
-          language,
-          sourceMode: mode,
-          sourceName: sourceName || undefined,
-          slides: result.slides,
-          customization,
-          status: "draft",
-          downloadCount: 0,
-        };
+          }
+        }
+        if (plan) {
+          settings = applyDesignPatch(settings, plan.design);
+          if (plan.brief.density !== "unchanged")
+            settings = { ...settings, density: plan.brief.density };
+          if (plan.brief.language !== "unchanged") effLanguage = plan.brief.language;
+          if (plan.brief.slideCount > 0) {
+            effCount = String(plan.brief.slideCount);
+            auto = false;
+          }
+          if (plan.brief.preservation !== "unchanged" && mode !== "explain")
+            effPreservation = plan.brief.preservation;
+          if (mode === "chat") {
+            effTopic = plan.brief.topic.trim();
+            effSubject = plan.brief.subject.trim() || effSubject;
+            effClass = plan.brief.classLevel.trim() || effClass;
+          }
+          extraInstruction = plan.contentInstruction.trim();
+          setLanguage(effLanguage);
+          if (!auto) setSlideCount(effCount);
+        }
+        if (mode === "book" && effPreservation === "faithful" && !documentSettings.rightsConfirmed)
+          effPreservation = "smart";
+        const allInstructions = [mode === "chat" ? "" : instructions.trim(), extraInstruction]
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 3000);
+
+        if (usesDocument) {
+          if (!sourceFile) throw new Error("Choose a file to upload.");
+          const kind = sourceKind(sourceFile);
+          if (mode === "pptx" && kind !== "pptx")
+            throw new Error("Choose a PowerPoint (.pptx) file for this mode.");
+          if ((mode === "pdf" || mode === "book") && kind !== "pdf")
+            throw new Error("Choose a PDF file for this mode.");
+          const total = auto ? null : parseAiSlideCount(effCount);
+          const key = `${sourceFile.name}:${sourceFile.size}:${sourceFile.lastModified}:${documentSettings.deepScan}:${documentSettings.annotationMode !== "printed"}`;
+          if (resume.current.key !== key)
+            resume.current = { key, path: "", pages: new Map(), runKey: "", results: [] };
+          const state = resume.current;
+
+          // 2. Private upload of the original, kept for the source comparison.
+          setGenerationStage(0);
+          if (!state.path) {
+            setGenerationDetail(
+              `Uploading ${sourceFile.name} (${(sourceFile.size / 1048576).toFixed(1)} MB) to private storage…`,
+            );
+            const path = `${user!.id}/${crypto.randomUUID()}.${kind}`;
+            const { error } = await supabase.storage.from("ai-ppt-sources").upload(path, sourceFile, {
+              contentType: kind === "pdf" ? "application/pdf" : PPTX_MIME,
+            });
+            if (error) throw new Error(`Upload failed: ${error.message}`);
+            state.path = path;
+          }
+
+          // 3. Page-by-page reading; pictures of pages go to AI text recognition one at a time.
+          setGenerationStage(1);
+          const unit = kind === "pdf" ? "page" : "slide";
+          const read = kind === "pdf" ? readPdfSource : readPptxSource;
+          const extracted = await read(sourceFile, {
+            includeHandwriting: documentSettings.annotationMode !== "printed",
+            deepScan: documentSettings.deepScan,
+            cache: state.pages,
+            ocr: (input) => ocrPage({ data: input }),
+            onReadPage: (page, count) =>
+              setGenerationDetail(`Reading ${unit} ${page} of ${count}…`),
+            onOcrPage: (done, count, page) => {
+              setGenerationStage(2);
+              setGenerationDetail(
+                `Recognising text on ${unit} ${page} (${done} of ${count} scanned ${unit}s done)…`,
+              );
+            },
+          });
+          setGenerationStage(3);
+          const handwritten = extracted.pages.filter((page) => page.handwritten.trim()).length;
+          const flagged = extracted.pages.filter(
+            (page) => page.confidence === "low" || page.warnings.length,
+          ).length;
+          setGenerationDetail(
+            `Handwriting found on ${handwritten} of ${extracted.pages.length} ${unit}s (${documentSettings.annotationMode === "printed" ? "ignored" : "included as notes"}); ${flagged} flagged for manual review.`,
+          );
+
+          // 4. Ordered sections, each generated in its own request so nothing is dropped.
+          setGenerationStage(4);
+          const groups = planSourceGroups(extracted.pages, documentSettings.annotationMode, total);
+          const docSettings = customizationSchema.parse({
+            ...settings,
+            elements:
+              effPreservation === "faithful"
+                ? [...new Set([...settings.elements, ...faithfulElements])]
+                : settings.elements,
+          });
+          const runKey = JSON.stringify([
+            total,
+            effPreservation,
+            documentSettings,
+            effLanguage,
+            allInstructions,
+            effSubject,
+            effClass,
+            docSettings.elements,
+            docSettings.density,
+          ]);
+          if (state.runKey !== runKey) {
+            state.runKey = runKey;
+            state.results = [];
+          }
+          setGenerationStage(5);
+          for (let index = state.results.length; index < groups.length; index++) {
+            const group = groups[index];
+            if (!group) break;
+            const made = state.results.flatMap((result) => result.slides);
+            setGenerationDetail(
+              `Section ${index + 1} of ${groups.length} (${unit}s ${group.pages[0]}–${group.pages.at(-1)}) · ${made.length} slides created so far…`,
+            );
+            state.results.push(
+              await generateDocument({
+                data: {
+                  sourceText: group.text,
+                  sourcePages: group.pages,
+                  sourceName: sourceFile.name.slice(0, 240),
+                  kind,
+                  preservation: effPreservation,
+                  explanationLevel: documentSettings.explanationLevel,
+                  verbatimAllowed: mode !== "book" || documentSettings.rightsConfirmed,
+                  instructions: allInstructions,
+                  subject: effSubject,
+                  classLevel: effClass,
+                  language: effLanguage,
+                  slideCount: group.slideCount,
+                  startSlide: made.length + 1,
+                  section: index + 1,
+                  totalSections: groups.length,
+                  presentationTitle: state.results[0]?.title ?? "",
+                  previousTitles: made.slice(-20).map((slide) => slide.title.slice(0, 240)),
+                  customization: docSettings,
+                },
+              }),
+            );
+          }
+          const usedImages = new Set<number>();
+          const slides = state.results
+            .flatMap((result) => result.slides)
+            .map((slide): AiSlide => {
+              const ai = slide.origin === "ai";
+              const only = slide.sourcePages.length === 1 ? slide.sourcePages[0] : undefined;
+              const picture =
+                !ai && only && !usedImages.has(only) && slide.layout !== "mcq"
+                  ? extracted.images.get(only)
+                  : undefined;
+              if (picture && only && (slide.blocks?.length ?? 0) <= 4) usedImages.add(only);
+              else if (picture) return { ...slide, customization: docSettings };
+              return {
+                ...slide,
+                subtitle: ai ? AI_EXPLANATION_LABEL : slide.subtitle,
+                customization: ai
+                  ? {
+                      ...docSettings,
+                      elements: [...new Set([...docSettings.elements, "Subtitle" as const])],
+                    }
+                  : docSettings,
+                ...(picture
+                  ? {
+                      imageData: picture,
+                      layout: slide.layout === "diagram" ? slide.layout : ("split" as const),
+                    }
+                  : {}),
+              };
+            });
+          settings = docSettings;
+          next = {
+            title: state.results[0]?.title || sourceFile.name.replace(/\.[^.]+$/, ""),
+            subject: effSubject,
+            classLevel: effClass,
+            language: effLanguage,
+            sourceMode: "pdf",
+            sourceName: sourceFile.name,
+            slides,
+            customization: docSettings,
+            status: "draft",
+            downloadCount: 0,
+            source: emptySourceData({
+              kind,
+              fileName: sourceFile.name,
+              path: state.path,
+              pages: extracted.pages,
+              annotationMode: documentSettings.annotationMode,
+              preservation: effPreservation,
+              explanationLevel: documentSettings.explanationLevel,
+              instructions: allInstructions,
+              omitted: state.results.flatMap((result) => result.omitted),
+              chat: mode === "chat" ? createChat.slice(-40) : [],
+            }),
+          };
+        } else {
+          const requestedSlides = parseAiSlideCount(effCount);
+          const text = sourceText.trim();
+          const sourceName = mode === "text" ? "Pasted notes" : "";
+          const aiMode = mode === "text" ? "text" : "topic";
+          if (aiMode === "topic" && effTopic.length < 2)
+            throw new Error(
+              mode === "chat"
+                ? "Tell the assistant which topic the presentation is about, or attach a document."
+                : "Enter a topic for your presentation.",
+            );
+          if (mode === "text" && text.length < 40)
+            throw new Error("Paste at least 40 characters of educational content.");
+          const explainRule =
+            mode === "explain"
+              ? `DETAILED EXPLANATION PPT (${documentSettings.explanationLevel}): teach the topic slide by slide. Explain every heading, each important point, difficult terms, every formula and its symbols, and diagrams, with relevant examples and step-by-step reasoning in simple language for the class level.`
+              : "";
+          setGenerationStage(1);
+          const result = await generateAiPresentationBatches(
+            requestedSlides,
+            (batch) =>
+              generate({
+                data: {
+                  mode: aiMode,
+                  topic: effTopic,
+                  subject: effSubject,
+                  classLevel: effClass,
+                  language: effLanguage,
+                  ...batch,
+                  difficulty,
+                  sourceText: text,
+                  sourceName,
+                  instructions: [explainRule, allInstructions].filter(Boolean).join("\n").slice(0, 3000),
+                  customization: settings,
+                },
+              }),
+            (completed, total) => {
+              setGenerationStage(2);
+              setGenerationDetail(
+                `${completed} of ${total} slides generated${completed < total ? ` · Creating slides ${completed + 1}–${Math.min(completed + AI_PPT_BATCH_SIZE, total)}…` : "."}`,
+              );
+            },
+          );
+          setGenerationStage(2);
+          next = {
+            title: result.title,
+            subject: effSubject,
+            classLevel: effClass,
+            language: effLanguage,
+            sourceMode: aiMode,
+            sourceName: sourceName || undefined,
+            slides: result.slides,
+            customization: settings,
+            status: "draft",
+            downloadCount: 0,
+            source: emptySourceData({
+              instructions: allInstructions,
+              chat: mode === "chat" ? createChat.slice(-40) : [],
+            }),
+          };
+        }
       }
       if (mode === "test") {
         const additions: AiSlide[] = [];
@@ -342,9 +770,9 @@ export function AiPptMaker() {
             customization,
           });
       }
-      if (mode !== "test" && customization.generateImages) {
+      if (mode !== "test" && settings.generateImages) {
         for (const slide of next.slides) {
-          if (!slide.imagePrompt || slide.layout === "mcq") continue;
+          if (!slide.imagePrompt || slide.layout === "mcq" || slide.imageData) continue;
           setGenerationDetail(`Generating illustration for “${slide.title}”…`);
           try {
             const image = await generateImage({ data: { prompt: slide.imagePrompt } });
@@ -360,21 +788,56 @@ export function AiPptMaker() {
           }
         }
       }
-      setGenerationStage(3);
-      setGenerationDetail("Applying the red, blue and white widescreen theme…");
-      setGenerationStage(4);
+      if (usesDocument) {
+        setGenerationStage(6);
+        setGenerationDetail(`Applying the ${settings.template} design to ${next.slides.length} slides…`);
+        setGenerationStage(7);
+        const review = reviewPresentation(next);
+        setGenerationDetail(
+          `${review.extractedPages} of ${review.totalPages} source pages have text · ${review.lowConfidencePages.length + review.warningCount} recognition warnings · ${review.unmappedPages.length + review.omittedCount} possible omissions to review.`,
+        );
+        setGenerationStage(8);
+        try {
+          await buildAiPpt(next);
+        } catch (error) {
+          toast.message(
+            `Saved as a draft. Before export, fix: ${error instanceof Error ? error.message : "a slide that does not fit."}`,
+          );
+        }
+      } else {
+        setGenerationStage(3);
+        setGenerationDetail(`Applying the ${settings.template} widescreen design…`);
+        setGenerationStage(4);
+      }
       const saved = await persistDocument(next);
-      setGenerationStage(5);
+      setGenerationStage(usesDocument ? 9 : 5);
+      resume.current = { key: "", path: "", pages: new Map(), runKey: "", results: [] };
       setDocument(saved);
+      setSaveStatus("Draft saved automatically");
       setView("editor");
       await presentations.refetch();
-      toast.success(`${saved.slides.length} slides generated and saved`);
+      toast.success(`${saved.slides.length} slides generated and saved as a draft`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Presentation generation failed.";
       setGenerationError(message);
       toast.error(message);
     } finally {
       setGenerating(false);
+    }
+  }
+
+  async function downloadPdfCurrent() {
+    if (!document) return;
+    setDownloading(true);
+    try {
+      const saved = await persistDocument(document);
+      setDocument(saved);
+      downloadAiPdf(await buildAiPdf(saved), saved.title);
+      toast.success("PDF version downloaded");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "PDF download failed.");
+    } finally {
+      setDownloading(false);
     }
   }
 
@@ -423,7 +886,18 @@ export function AiPptMaker() {
   }
 
   async function openRow(row: PresentationRow) {
-    setDocument(rowToDocument(row));
+    const { data, error } = await supabase
+      .from("ai_presentations")
+      .select("source_data")
+      .eq("id", row.id)
+      .single();
+    if (error) {
+      toast.error("Could not open this presentation. Please try again.");
+      return;
+    }
+    dirty.current = false;
+    setSaveStatus("");
+    setDocument({ ...rowToDocument(row), source: parseSourceData(data.source_data) });
     setView("editor");
   }
 
@@ -478,6 +952,10 @@ export function AiPptMaker() {
         const { error } = await supabase.storage.from("ai-presentations").remove([row.pptx_path]);
         if (error) throw error;
       }
+      if (row.source_path) {
+        const { error } = await supabase.storage.from("ai-ppt-sources").remove([row.source_path]);
+        if (error) throw error;
+      }
       const { error } = await supabase
         .from("ai_presentations")
         .delete()
@@ -498,7 +976,12 @@ export function AiPptMaker() {
       <div className="p-4 sm:p-6 lg:p-8">
         <AiPptEditor
           value={document}
-          onChange={(value) => setDocument({ ...value, pptxPath: null, status: "draft" })}
+          onChange={(value) => {
+            dirty.current = true;
+            setDocument({ ...value, pptxPath: null, status: "draft" });
+          }}
+          onDownloadPdf={downloadPdfCurrent}
+          saveStatus={saveStatus}
           onBack={() => {
             setView("dashboard");
             void presentations.refetch();
@@ -527,8 +1010,8 @@ export function AiPptMaker() {
                 AI PPT MAKER
               </h1>
               <p className="mt-2 max-w-2xl text-sm sm:text-base text-primary-foreground/80">
-                Turn a topic, PDF, notes or existing test into an editable, beautifully designed
-                classroom presentation.
+                Turn a topic, PDF, book, existing PowerPoint, class presentation, notes or test
+                into an editable, beautifully designed classroom presentation.
               </p>
             </div>
             {view === "create" ? (
@@ -564,39 +1047,30 @@ export function AiPptMaker() {
           <Tabs
             value={mode}
             onValueChange={(value) => {
-              setMode(value as CreationMode);
+              const nextMode = value as CreationMode;
+              setMode(nextMode);
               setGenerationError("");
+              setGenerationStage(0);
+              setDocumentSettings((current) => ({ ...current, ...modeDefaults[nextMode] }));
+              const accept = fileAccept[nextMode] ?? "";
+              if (
+                sourceFile &&
+                !accept.includes(sourceFile.name.toLowerCase().endsWith(".pptx") ? "pptx" : "pdf")
+              )
+                setSourceFile(null);
             }}
           >
-            <TabsList className="grid grid-cols-2 md:grid-cols-4 h-auto gap-2 bg-transparent p-0">
-              <TabsTrigger
-                value="topic"
-                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
-              >
-                <Sparkles className="size-4" />
-                Topic to PPT
-              </TabsTrigger>
-              <TabsTrigger
-                value="pdf"
-                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
-              >
-                <Upload className="size-4" />
-                PDF to PPT
-              </TabsTrigger>
-              <TabsTrigger
-                value="text"
-                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
-              >
-                <FileText className="size-4" />
-                Text to PPT
-              </TabsTrigger>
-              <TabsTrigger
-                value="test"
-                className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
-              >
-                <GraduationCap className="size-4" />
-                Test to PPT
-              </TabsTrigger>
+            <TabsList className="grid grid-cols-2 sm:grid-cols-3 h-auto gap-2 bg-transparent p-0">
+              {modeTabs.map((tab) => (
+                <TabsTrigger
+                  key={tab.value}
+                  value={tab.value}
+                  className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground border border-border py-3"
+                >
+                  <tab.icon className="size-4" />
+                  {tab.label}
+                </TabsTrigger>
+              ))}
             </TabsList>
             <div className="mt-5 rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-sm">
               <TabsContent value="topic" className="mt-0 space-y-2">
@@ -613,32 +1087,73 @@ export function AiPptMaker() {
                   diagrams.
                 </p>
               </TabsContent>
-              <TabsContent value="pdf" className="mt-0 space-y-3">
-                <Label htmlFor="ai-pdf">Upload PDF</Label>
-                <label
-                  htmlFor="ai-pdf"
-                  className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-primary/40 bg-primary/5 px-5 py-8 text-center hover:bg-primary/10"
-                >
-                  <Upload className="size-7 text-primary" />
-                  <span className="mt-2 font-medium">
-                    {pdfFile ? pdfFile.name : "Choose a text-based PDF"}
-                  </span>
-                  <span className="mt-1 text-xs text-muted-foreground">
-                    PDF · up to 25 MB · up to 80 pages
-                  </span>
-                </label>
-                <input
-                  id="ai-pdf"
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  className="hidden"
-                  onChange={(event) => setPdfFile(event.target.files?.[0] ?? null)}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Text is extracted in your browser. AI organizes only source-supported facts and
-                  terminology into slides.
-                </p>
-              </TabsContent>
+              {(documentModes.includes(mode) || optionalFileModes.includes(mode)) && (
+                <div className="space-y-4">
+                  {mode === "chat" && (
+                    <CreateChat
+                      messages={createChat}
+                      busy={chatBusy}
+                      ready={!!chatPlan?.brief.ready}
+                      disabled={generating}
+                      onSend={(text) => void sendCreateChat(text)}
+                    />
+                  )}
+                  {mode === "explain" && (
+                    <div className="space-y-2">
+                      <Label htmlFor="ai-explain-topic">Topic to explain (or upload a document below)</Label>
+                      <Input
+                        id="ai-explain-topic"
+                        placeholder="e.g. Electromagnetic Induction"
+                        value={topic}
+                        maxLength={300}
+                        onChange={(event) => setTopic(event.target.value)}
+                      />
+                    </div>
+                  )}
+                  <SourceFilePicker
+                    id="ai-source-file"
+                    file={sourceFile}
+                    accept={fileAccept[mode] ?? ".pdf"}
+                    disabled={generating}
+                    title={fileTitle[mode] ?? "Choose a file"}
+                    hint={`${(fileAccept[mode] ?? "").includes("pptx") ? ((fileAccept[mode] ?? "").includes("pdf") ? "PDF or PPTX" : "PPTX") : "PDF"} · up to 100 MB · up to 400 pages · text, scanned and image-based pages · Hindi and English`}
+                    onFile={setSourceFile}
+                  />
+                  <p className="text-xs text-muted-foreground">{modeHelp[mode]}</p>
+                  {(documentModes.includes(mode) || sourceFile) && (
+                    <DocumentOptions
+                      value={documentSettings}
+                      onChange={setDocumentSettings}
+                      book={mode === "book"}
+                      lockPreservation={mode === "explain"}
+                      disabled={generating}
+                    />
+                  )}
+                  {mode === "explain" && !sourceFile && (
+                    <label className="block space-y-2 text-sm font-medium">
+                      <span>Explanation level</span>
+                      <select
+                        aria-label="Explanation level"
+                        disabled={generating}
+                        value={documentSettings.explanationLevel}
+                        onChange={(event) =>
+                          setDocumentSettings({
+                            ...documentSettings,
+                            explanationLevel: event.target.value as ExplanationLevel,
+                          })
+                        }
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                      >
+                        {explanationLevels.map((level) => (
+                          <option key={level} value={level}>
+                            {level} Explanation
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
               <TabsContent value="text" className="mt-0 space-y-2">
                 <Label htmlFor="ai-notes">Paste notes or educational content</Label>
                 <Textarea
@@ -742,7 +1257,12 @@ export function AiPptMaker() {
                       type="text"
                       inputMode="numeric"
                       value={slideCount}
-                      disabled={generating}
+                      disabled={
+                        generating ||
+                        (documentSettings.autoCount &&
+                          (documentModes.includes(mode) ||
+                            (!!sourceFile && optionalFileModes.includes(mode))))
+                      }
                       onChange={(event) => {
                         const value = event.target.value;
                         if (/^\d*$/.test(value)) setSlideCount(value);
@@ -772,6 +1292,9 @@ export function AiPptMaker() {
               )}
             </div>
           </Tabs>
+          {mode !== "test" && mode !== "chat" && (
+            <PreferencePanel value={instructions} onChange={setInstructions} disabled={generating} />
+          )}
           <AiPptThemeStudio value={customization} onChange={changeCustomization} />
           <AiPptSettings
             value={customization}
@@ -781,7 +1304,7 @@ export function AiPptMaker() {
           {(generating || generationStage > 0) && (
             <div className="rounded-2xl border border-border bg-card p-5">
               <div className="grid gap-3 sm:grid-cols-3">
-                {progressLabels.map((label, index) => (
+                {(documentProgress ? documentProgressLabels : progressLabels).map((label, index) => (
                   <div
                     key={label}
                     className={`flex items-center gap-2 text-sm ${index < generationStage ? "text-success" : index === generationStage ? "font-semibold text-primary" : "text-muted-foreground"}`}
@@ -811,14 +1334,19 @@ export function AiPptMaker() {
             >
               {generationError}
               <p className="mt-1 text-muted-foreground">
-                Your topic, PDF selection and notes are preserved.
+                Your topic, file, notes and settings are preserved. Pressing Generate again
+                continues from the pages and sections that already finished.
               </p>
             </div>
           )}
           <div className="flex justify-end">
             <Button
               size="lg"
-              disabled={generating || (mode === "test" && tests.isLoading)}
+              disabled={
+                generating ||
+                (mode === "test" && tests.isLoading) ||
+                (mode === "chat" && !chatPlan?.brief.ready)
+              }
               onClick={() => void createPresentation()}
             >
               {generating ? (

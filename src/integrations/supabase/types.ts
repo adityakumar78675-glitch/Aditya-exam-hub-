@@ -107,8 +107,10 @@ export type Database = {
           pptx_path: string | null
           slide_count: number
           slides: NonNullable<Json>
+          source_data: Json | null
           source_mode: string
           source_name: string | null
+          source_path: string | null
           status: string
           subject: string | null
           title: string
@@ -128,8 +130,10 @@ export type Database = {
           pptx_path?: string | null
           slide_count?: number
           slides?: NonNullable<Json>
+          source_data?: Json | null
           source_mode: string
           source_name?: string | null
+          source_path?: string | null
           status?: string
           subject?: string | null
           title: string
@@ -148,8 +152,10 @@ export type Database = {
           pptx_path?: string | null
           slide_count?: number
           slides?: NonNullable<Json>
+          source_data?: Json | null
           source_mode?: string
           source_name?: string | null
+          source_path?: string | null
           status?: string
           subject?: string | null
           title?: string

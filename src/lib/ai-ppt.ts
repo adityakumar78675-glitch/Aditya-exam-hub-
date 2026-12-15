@@ -62,7 +62,8 @@ export async function prepareAiPresentation(document: AiPresentationDocument) {
   return slides;
 }
 
-export async function buildAiPpt(document: AiPresentationDocument) {
+/** The one fitted scene list shared by the PowerPoint and PDF exports. */
+export async function createAiScenes(document: AiPresentationDocument) {
   validateAiDocument(document);
   const { createSlideScene } = await import("./ai-ppt-scene");
   const measures = new Map<string, AiTextMeasurement>();
@@ -75,13 +76,23 @@ export async function buildAiPpt(document: AiPresentationDocument) {
       slide.customization?.fontFamily ?? document.customization?.fontFamily ?? "Noto Sans";
     if (!measures.has(font)) measures.set(font, await createAiMeasure(font, extraFonts));
   }
-  const scenes = document.slides.map((slide, index) => {
+  return document.slides.map((slide, index) => {
     const font =
       slide.customization?.fontFamily ?? document.customization?.fontFamily ?? "Noto Sans";
     const measure = measures.get(font);
     if (!measure) throw new Error("Font measurement unavailable.");
-    return createSlideScene(slide, index + 1, measure, document.customization);
+    try {
+      return createSlideScene(slide, index + 1, measure, document.customization);
+    } catch (error) {
+      throw new Error(
+        `Slide ${index + 1}: ${error instanceof Error ? error.message : "cannot be laid out."}`,
+      );
+    }
   });
+}
+
+export async function buildAiPpt(document: AiPresentationDocument) {
+  const scenes = await createAiScenes(document);
   const { default: PptxGen } = await import("pptxgenjs");
   const ppt = new PptxGen();
   ppt.defineLayout({ name: "AI_PPT_16_9", width: AI_PPT_WIDTH, height: AI_PPT_HEIGHT });

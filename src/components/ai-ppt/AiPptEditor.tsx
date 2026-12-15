@@ -52,6 +52,17 @@ import {
   type AiSlideLayout,
 } from "@/lib/ai-ppt-model";
 import { regenerateAiPresentationSlide, generateAiSlideImage } from "@/lib/ai-ppt.functions";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { AiPptAssistant } from "./AiPptAssistant";
+import { AiPptSourceReview, ReviewSummary } from "./AiPptSourceReview";
+import { reviewPresentation } from "@/lib/ai-ppt-source";
 
 type Props = {
   value: AiPresentationDocument;
@@ -59,6 +70,8 @@ type Props = {
   onBack: () => void;
   onSave: () => Promise<void>;
   onDownload: () => Promise<void>;
+  onDownloadPdf: () => Promise<void>;
+  saveStatus: string;
   saving: boolean;
   downloading: boolean;
 };
@@ -69,12 +82,18 @@ export function AiPptEditor({
   onBack,
   onSave,
   onDownload,
+  onDownloadPdf,
+  saveStatus,
   saving,
   downloading,
 }: Props) {
   const [selectedId, setSelectedId] = useState(value.slides[0]?.id ?? "");
   const [designSelection, setDesignSelection] = useState<string[]>([]);
   const [previewOnly, setPreviewOnly] = useState(false);
+  const [assistantBusy, setAssistantBusy] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const reviewRef = useRef<HTMLDetailsElement>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [zoom, setZoom] = useState("100%");
   const previewRef = useRef<HTMLDivElement>(null);
@@ -98,7 +117,13 @@ export function AiPptEditor({
     selected.customization ?? value.customization ?? defaultCustomization(),
   );
   const updateSettings = (customization: SlideCustomization) => updateSelected({ customization });
-  const busy = saving || downloading || regenerating;
+  const busy = saving || downloading || regenerating || assistantBusy;
+  const review = reviewPresentation(value);
+  const needsReview =
+    review.lowConfidencePages.length +
+    review.warningCount +
+    review.unmappedPages.length +
+    review.omittedCount;
 
   function updateSelected(patch: Partial<AiSlide>) {
     if (!selected) return;
@@ -253,6 +278,7 @@ export function AiPptEditor({
             <h2 className="text-xl font-bold truncate">{value.title}</h2>
             <p className="text-sm text-muted-foreground">
               {value.slides.length} slides · 16:9 widescreen · editable PowerPoint
+              {saveStatus ? ` · ${saveStatus}` : ""}
             </p>
           </div>
         </div>
@@ -264,13 +290,13 @@ export function AiPptEditor({
           <Button variant="secondary" disabled={busy} onClick={() => void onSave()}>
             {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}Save
           </Button>
-          <Button disabled={busy} onClick={() => void onDownload()}>
+          <Button disabled={busy} onClick={() => setExportOpen(true)}>
             {downloading ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
               <Download className="size-4" />
             )}
-            Download PPTX
+            Review & Download
           </Button>
         </div>
       </div>
@@ -304,6 +330,84 @@ export function AiPptEditor({
           />
         </div>
       </details>
+      <details open className="rounded-2xl border border-border bg-card p-4">
+        <summary className="cursor-pointer font-semibold">AI Presentation Assistant</summary>
+        <div className="mt-4">
+          <AiPptAssistant
+            value={value}
+            onChange={onChange}
+            currentId={selected.id}
+            selection={designSelection}
+            disabled={saving || downloading || regenerating}
+            onBusy={setAssistantBusy}
+          />
+        </div>
+      </details>
+      <details
+        ref={reviewRef}
+        open={reviewOpen}
+        onToggle={(event) => setReviewOpen(event.currentTarget.open)}
+        className="rounded-2xl border border-border bg-card p-4"
+      >
+        <summary className="cursor-pointer font-semibold">
+          Source comparison & review
+          {needsReview > 0 && (
+            <Badge variant="destructive" className="ml-2">
+              {needsReview} to check
+            </Badge>
+          )}
+        </summary>
+        <div className="mt-4">
+          {reviewOpen && <AiPptSourceReview value={value} onJump={setSelectedId} />}
+        </div>
+      </details>
+      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Review before export</DialogTitle>
+            <DialogDescription>
+              Check these figures before downloading. Extraction and AI organisation are not
+              guaranteed to be complete — uncertain parts are listed for manual review.
+            </DialogDescription>
+          </DialogHeader>
+          <ReviewSummary value={value} />
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button
+              variant="outline"
+              disabled={!review.totalPages}
+              onClick={() => {
+                setExportOpen(false);
+                setReviewOpen(true);
+                reviewRef.current?.scrollIntoView({ behavior: "smooth" });
+              }}
+            >
+              Review uncertain sections
+            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setExportOpen(false);
+                  void onDownloadPdf();
+                }}
+              >
+                Download PDF
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setExportOpen(false);
+                  void onDownload();
+                }}
+              >
+                <Download className="size-4" />
+                Download PPTX
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <div className="grid gap-5 xl:grid-cols-[220px_minmax(0,1fr)_360px] lg:grid-cols-[180px_minmax(0,1fr)]">
         <aside className="order-2 lg:order-1 rounded-2xl border border-border bg-card p-3 lg:max-h-[720px] lg:overflow-y-auto">
           <div className="flex items-center justify-between mb-3">
@@ -312,13 +416,36 @@ export function AiPptEditor({
               <Plus className="size-4" />
             </Button>
           </div>
+          <div className="mb-3 flex flex-wrap gap-1">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              onClick={() => setDesignSelection(value.slides.map((slide) => slide.id))}
+            >
+              Select All
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              disabled={!designSelection.length}
+              onClick={() => setDesignSelection([])}
+            >
+              Deselect All
+            </Button>
+            <span className="self-center text-xs text-muted-foreground">
+              {designSelection.filter((id) => value.slides.some((slide) => slide.id === id)).length}{" "}
+              selected
+            </span>
+          </div>
           <div className="grid grid-cols-2 gap-2 lg:grid-cols-1">
             {value.slides.map((slide, index) => (
               <div key={slide.id} className="space-y-1">
                 <label className="flex items-center gap-2 text-xs">
                   <input
                     type="checkbox"
-                    aria-label={`Select slide ${index + 1} for design`}
+                    aria-label={`Select slide ${index + 1}`}
                     checked={designSelection.includes(slide.id)}
                     onChange={(e) =>
                       setDesignSelection((ids) =>
@@ -326,7 +453,9 @@ export function AiPptEditor({
                       )
                     }
                   />
-                  Select for design
+                  Slide {index + 1}
+                  {slide.origin === "ai" && <span className="font-semibold text-primary">AI</span>}
+                  {slide.reviewed && <span className="text-success">✓</span>}
                 </label>
                 <button
                   key={slide.id}
@@ -390,9 +519,26 @@ export function AiPptEditor({
             >
               <ArrowLeft className="size-4" />
             </Button>
-            <span className="text-sm text-muted-foreground">
-              Slide {selectedIndex + 1} of {value.slides.length}
-            </span>
+            <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-muted-foreground">
+              <span>
+                Slide {selectedIndex + 1} of {value.slides.length}
+              </span>
+              {selected.origin === "ai" && <Badge variant="secondary">AI-added explanation</Badge>}
+              {!!selected.sourcePages?.length && (
+                <Badge variant="outline">
+                  Source {value.source?.kind === "pptx" ? "slide" : "page"}{" "}
+                  {selected.sourcePages.join(", ")}
+                </Badge>
+              )}
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={!!selected.reviewed}
+                  onChange={(event) => updateSelected({ reviewed: event.target.checked })}
+                />
+                Reviewed
+              </label>
+            </div>
             <Button
               variant="outline"
               size="icon"
